@@ -77,8 +77,18 @@ try {
   const workload = organization_id => client.callTool({name:'serviceops_worker_workload',arguments:{organization_id}});
   const preview = organization_id => client.callTool({name:'serviceops_assignment_preview',arguments:{organization_id}});
   const load = await workload(org);
+  if (allowed) {
+    const code = load.structuredContent?.error?.code;
+    console.log("SO_MCP_OPERATION=" + (load.isError ? "WORKLOAD_DENIED" : "WORKLOAD_RETURNED"));
+    if (load.isError && ["FORBIDDEN","UNAUTHORIZED","INCOMPATIBLE_VERSION","INVALID_REQUEST","OAUTH_SCOPE_REQUIRED","SDK_UNAVAILABLE","INTERNAL_ERROR"].includes(code))
+      console.log("SO_MCP_TOOL_ERROR=" + code);
+  }
   const plan = await preview(org);
   if (allowed) {
+    const code = plan.structuredContent?.error?.code;
+    console.log("SO_MCP_OPERATION=" + (plan.isError ? "PREVIEW_DENIED" : "PREVIEW_RETURNED"));
+    if (plan.isError && ["FORBIDDEN","UNAUTHORIZED","INCOMPATIBLE_VERSION","INVALID_REQUEST","OAUTH_SCOPE_REQUIRED","SDK_UNAVAILABLE","INTERNAL_ERROR"].includes(code))
+      console.log("SO_MCP_TOOL_ERROR=" + code);
     assert.notEqual(load.isError,true);
     assert.deepEqual(load.structuredContent,{organization_id:org,metric:'active_task_count',
       workers:[{worker_id:'worker-'+name,active_tasks:0}]});
