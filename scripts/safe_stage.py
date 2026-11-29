@@ -20,7 +20,7 @@ ALLOWED = {
     "observatory-unit", "observatory-build", "browser-install", "browser-e2e",
     "sdk-install", "sdk-admission-restart", "sdk-admission", "sdk-e2e", "sdk-negative", "sdk383-fenced-revoke", "rr-auth-revocation", "test-report",
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
-    "serviceops-install", "mcp-build", "serviceops-mcp-e2e",
+    "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
 }
 
@@ -209,9 +209,19 @@ def main() -> int:
         # Only fixed labels from the synthetic independent scenario may leave
         # the private runner. Never print raw logs, exceptions or source.
         source = path.read_text(encoding="utf-8", errors="replace")
-        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
+        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
         classes = re.findall(r"^SO_MCP_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|OperationalError|CoreError|ConnectError|OTHER)$", source, re.MULTILINE)
         print("SO_MCP_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
+        operations = re.findall(r"^SO_MCP_OPERATION=(WORKLOAD_DENIED|WORKLOAD_RETURNED|PREVIEW_DENIED|PREVIEW_RETURNED)$", source, re.MULTILINE)
+        codes = re.findall(r"^SO_MCP_TOOL_ERROR=(FORBIDDEN|UNAUTHORIZED|INCOMPATIBLE_VERSION|INVALID_REQUEST|OAUTH_SCOPE_REQUIRED|SDK_UNAVAILABLE|INTERNAL_ERROR)$", source, re.MULTILINE)
+        print("SO_MCP_LAST_OPERATIONS=" + ",".join(operations[-2:]))
+        print("SO_MCP_TOOL_ERRORS=" + ",".join(codes[-2:]))
+        http_errors = re.findall(r"^SO_MCP_HTTP_ERROR=([1-5][0-9]{2}:(?:KERNEL_ERROR|KERNEL_UNREACHABLE|KERNEL_UNAUTHORIZED|KERNEL_NOT_CONFIGURED|KERNEL_RESULT_INVALID|KERNEL_RESULT_NOT_ACTIONABLE|PROPOSAL_TOO_LARGE|PROPOSAL_RATE_LIMITED|PROPOSAL_CONFLICT|PROPOSAL_IN_PROGRESS|PLAN_FEATURE_REQUIRED|PLAN_USAGE_LIMIT|FORBIDDEN|MCP_OWNER_ONLY|MCP_DELEGATION_DENIED|MCP_CONNECTION_DISABLED|MCP_CORE_UNAVAILABLE|UNKNOWN))$", source, re.MULTILINE)
+        print("SO_MCP_HTTP_ERRORS=" + ",".join(http_errors[-4:]))
+        assertions = re.findall(r"^SO_MCP_ASSERT=(GENERIC_DENIAL|COMPANY_LIST|SUMMARY|FOREIGN_SUMMARY|WORKLOAD_RESULT|PREVIEW_RESULT|PREVIEW_ORDER_IDS|PREVIEW_WORKER_DAY|PREVIEW_COMPLETE|FOREIGN_WORKLOAD|FOREIGN_PREVIEW|COMPLETE)$", source, re.MULTILINE)
+        print("SO_MCP_LAST_ASSERT=" + (assertions[-1] if assertions else "UNKNOWN"))
+        upstream = re.findall(r"^SO_MCP_((?:CORE_PRINCIPAL|KERNEL)_HTTP=[1-5][0-9]{2})$", source, re.MULTILINE)
+        print("SO_MCP_UPSTREAM_HTTP=" + ",".join(upstream[-12:]))
         if status != "PASS":
             print("SO_MCP_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
         elif (source.count("SERVICEOPS_MCP_CUSTOMER_E2E=PASS") != 1
