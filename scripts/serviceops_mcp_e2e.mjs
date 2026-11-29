@@ -68,9 +68,11 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
+  console.log("SO_MCP_ASSERT=GENERIC_DENIAL");
   const generic = await client.callTool({name:'qdip_list_capabilities',arguments:{}});
   assert.equal(generic.isError,true);
   assert.equal(generic.structuredContent.error.code,'UNAUTHORIZED');
+  console.log("SO_MCP_ASSERT=COMPANY_LIST");
   const list = await client.callTool({name:'serviceops_list_companies',arguments:{}});
   const summary = organization_id => client.callTool({name:'serviceops_order_summary',arguments:{organization_id}});
   if (audience === 'missing') {
@@ -82,6 +84,7 @@ try {
     assert.notEqual(list.isError,true);
     assert.deepEqual(list.structuredContent,{companies: allowed ? [{organization_id:org}] : []});
   }
+  console.log('SO_MCP_ASSERT=SUMMARY');
   const own = await summary(org);
   if (allowed) {
     assert.notEqual(own.isError,true);
@@ -89,6 +92,7 @@ try {
     assert.equal(own.structuredContent.total_orders,Number(count));
     assert.equal(Object.values(own.structuredContent.orders).reduce((a,b)=>a+b,0),Number(count));
   } else assert.equal(own.isError,true);
+  console.log('SO_MCP_ASSERT=FOREIGN_SUMMARY');
   assert.equal((await summary(foreign)).isError,true);
   const workload = organization_id => client.callTool({name:'serviceops_worker_workload',arguments:{organization_id}});
   const preview = organization_id => client.callTool({name:'serviceops_assignment_preview',arguments:{organization_id}});
@@ -105,24 +109,32 @@ try {
     console.log("SO_MCP_OPERATION=" + (plan.isError ? "PREVIEW_DENIED" : "PREVIEW_RETURNED"));
     if (plan.isError && ["FORBIDDEN","UNAUTHORIZED","INCOMPATIBLE_VERSION","INVALID_REQUEST","OAUTH_SCOPE_REQUIRED","SDK_UNAVAILABLE","INTERNAL_ERROR"].includes(code))
       console.log("SO_MCP_TOOL_ERROR=" + code);
+    console.log('SO_MCP_ASSERT=WORKLOAD_RESULT');
     assert.notEqual(load.isError,true);
     assert.deepEqual(load.structuredContent,{organization_id:org,metric:'active_task_count',
       workers:[{worker_id:'worker-'+name,active_tasks:0}]});
+    console.log('SO_MCP_ASSERT=PREVIEW_RESULT');
     assert.notEqual(plan.isError,true);
     assert.equal(plan.structuredContent.organization_id,org);
     assert.equal(plan.structuredContent.status,'preview');
     assert.equal(plan.structuredContent.metric,'active_task_count');
+    console.log('SO_MCP_ASSERT=PREVIEW_ORDER_IDS');
     assert.deepEqual(plan.structuredContent.items.map(item => item.order_id).sort(),
       Array.from({length:Number(count)},(_,i)=>'order-'+name+'-'+i));
+    console.log('SO_MCP_ASSERT=PREVIEW_WORKER_DAY');
     assert(plan.structuredContent.items.every(item => item.worker_id === 'worker-'+name && item.day === '2026-12-07'));
+    console.log('SO_MCP_ASSERT=PREVIEW_COMPLETE');
     assert.deepEqual(plan.structuredContent.unassigned,[]);
     assert.deepEqual(plan.structuredContent.excluded,[]);
   } else {
     assert.equal(load.isError,true);
     assert.equal(plan.isError,true);
   }
+  console.log('SO_MCP_ASSERT=FOREIGN_WORKLOAD');
   assert.equal((await workload(foreign)).isError,true);
+  console.log('SO_MCP_ASSERT=FOREIGN_PREVIEW');
   assert.equal((await preview(foreign)).isError,true);
+  console.log('SO_MCP_ASSERT=COMPLETE');
 } finally {
   await client.close();
   await app.close();
