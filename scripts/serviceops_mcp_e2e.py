@@ -167,6 +167,9 @@ def scenario(core_path, so_path, mcp_path):
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
         env = dict(os.environ, E2E_CERT=str(cert), E2E_TLS_KEY=str(tls_key),
             E2E_JWT_PUBLIC=str(jwt_public), SSL_CERT_FILE=str(cert), NODE_EXTRA_CA_CERTS=str(cert),
+            # The synthetic matrix compresses multiple companies/providers into seconds.
+            # Keep the limiter active but budget the fixture's aggregate write burst.
+            DIP_RATE_LIMIT_WRITE="300", DIP_RATE_LIMIT_READ="300",
             MONGODB_URL=MONGO, API_KEY=secrets.token_hex(32), ZITADEL_ISSUER=ISSUER,
             ZITADEL_PROJECT_ID=MCP_PROJECT, ZITADEL_INTROSPECTION_CLIENT_ID="fixture",
             ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture",
