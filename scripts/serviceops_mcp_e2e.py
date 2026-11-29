@@ -89,14 +89,23 @@ def run_so():
             request.url = httpx.URL(METADATA_ORIGIN + MCP_METADATA)
             request.headers["Host"] = "mcp.qdip.ai"
 
+    def status_only(response):
+        if response.request.url.path.endswith("/customer-delegations/principal"):
+            print(f"SO_MCP_CORE_PRINCIPAL_HTTP={response.status_code}", flush=True)
+
+    async def solver_status(response):
+        if response.request.url.path.endswith("/invoke"):
+            print(f"SO_MCP_KERNEL_HTTP={response.status_code}", flush=True)
+
     def isolated_http():
         with httpx.Client(verify=os.environ["E2E_CERT"], trust_env=False,
-                          event_hooks={"request": [route_metadata]},
+                          event_hooks={"request": [route_metadata], "response": [status_only]},
                           timeout=10, follow_redirects=False) as client:
             yield client
 
     async def isolated_solver():
-        async with httpx.AsyncClient(verify=os.environ['E2E_CERT'], trust_env=False, follow_redirects=False) as client:
+        async with httpx.AsyncClient(verify=os.environ['E2E_CERT'], trust_env=False, follow_redirects=False,
+                                     event_hooks={'response': [solver_status]}) as client:
             yield client
 
     app.dependency_overrides[http_client] = isolated_http
@@ -249,11 +258,14 @@ def scenario(core_path, so_path, mcp_path):
                 store.close()
 
         processes = []
+        so_log = tmp / 'so-status.log'
         try:
             for mode, source in (("core", core_path), ("so", so_path)):
-                p = subprocess.Popen([sys.executable, str(script), mode], cwd=source,
-                    env=dict(env, PYTHONPATH=str(source)), stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL)
+                with so_log.open("w") as log:
+                    p = subprocess.Popen([sys.executable, str(script), mode], cwd=source,
+                        env=dict(env, PYTHONPATH=str(source)),
+                        stdout=log if mode == "so" else subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
                 processes.append(p)
                 wait_http(p, CORE_URL if mode == "core" else SO_URL, str(cert),
                           "/health" if mode == "core" else "/readyz")
@@ -407,6 +419,13 @@ def scenario(core_path, so_path, mcp_path):
                 print("SO_MCP_PHASE=READ_ONLY_KERNEL_PREVIEW", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
+        except Exception:
+            import re
+            if so_log.exists():
+                statuses = re.findall(r"^SO_MCP_(?:CORE_PRINCIPAL|KERNEL)_HTTP=[1-5][0-9]{2}$", so_log.read_text(), re.MULTILINE)
+                for status in statuses[-12:]:
+                    print(status, flush=True)
+            raise
         finally:
             for p in reversed(processes):
                 p.terminate()
