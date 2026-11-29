@@ -20,7 +20,7 @@ ALLOWED = {
     "observatory-unit", "observatory-build", "browser-install", "browser-e2e",
     "sdk-install", "sdk-admission-restart", "sdk-admission", "sdk-e2e", "sdk-negative", "sdk383-fenced-revoke", "rr-auth-revocation", "test-report",
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
-    "serviceops-install", "mcp-build", "serviceops-mcp-e2e",
+    "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
 }
 
@@ -209,7 +209,7 @@ def main() -> int:
         # Only fixed labels from the synthetic independent scenario may leave
         # the private runner. Never print raw logs, exceptions or source.
         source = path.read_text(encoding="utf-8", errors="replace")
-        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
+        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
         classes = re.findall(r"^SO_MCP_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|OperationalError|CoreError|ConnectError|OTHER)$", source, re.MULTILINE)
         print("SO_MCP_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
         if status != "PASS":
