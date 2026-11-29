@@ -74,6 +74,29 @@ try {
     assert.equal(Object.values(own.structuredContent.orders).reduce((a,b)=>a+b,0),Number(count));
   } else assert.equal(own.isError,true);
   assert.equal((await summary(foreign)).isError,true);
+  const workload = organization_id => client.callTool({name:'serviceops_worker_workload',arguments:{organization_id}});
+  const preview = organization_id => client.callTool({name:'serviceops_assignment_preview',arguments:{organization_id}});
+  const load = await workload(org);
+  const plan = await preview(org);
+  if (allowed) {
+    assert.notEqual(load.isError,true);
+    assert.deepEqual(load.structuredContent,{organization_id:org,metric:'active_task_count',
+      workers:[{worker_id:'worker-'+name,active_tasks:0}]});
+    assert.notEqual(plan.isError,true);
+    assert.equal(plan.structuredContent.organization_id,org);
+    assert.equal(plan.structuredContent.status,'preview');
+    assert.equal(plan.structuredContent.metric,'active_task_count');
+    assert.deepEqual(plan.structuredContent.items.map(item => item.order_id).sort(),
+      Array.from({length:Number(count)},(_,i)=>'order-'+name+'-'+i));
+    assert(plan.structuredContent.items.every(item => item.worker_id === 'worker-'+name && item.day === '2026-12-07'));
+    assert.deepEqual(plan.structuredContent.unassigned,[]);
+    assert.deepEqual(plan.structuredContent.excluded,[]);
+  } else {
+    assert.equal(load.isError,true);
+    assert.equal(plan.isError,true);
+  }
+  assert.equal((await workload(foreign)).isError,true);
+  assert.equal((await preview(foreign)).isError,true);
 } finally {
   await client.close();
   await app.close();
