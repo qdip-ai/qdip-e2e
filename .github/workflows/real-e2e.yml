@@ -287,7 +287,7 @@ jobs:
       github.event.repository.private == false &&
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'test/156-serviceops-mcp-setup') ||
+        github.head_ref == 'test/152-serviceops-mcp-operations') ||
        (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-customer-mcp'))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -311,7 +311,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.event_name == 'pull_request' && '28b0188fd6e46b5001a52228fec5a72136dac82f' || inputs.serviceops_ref }}
+          ref: ${{ github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.event_name == 'pull_request' && 'b0622b829e3033649ded5540ee52b996750690d7' || inputs.mcp_ref }}
+          ref: ${{ github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
@@ -336,6 +336,7 @@ jobs:
         run: |
           python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install .
+          python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops/worker serviceops-worker-install -- bash -c 'python -m venv .venv && .venv/bin/python -m pip install -r requirements.txt'
           python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
       - name: Run focused ServiceOps regressions and build
         run: |
