@@ -31,6 +31,22 @@ const org = 'tenant-' + name;
 const foreign = 'tenant-' + (name === 'a' ? 'b' : 'a');
 const config = loadConfig(process.env);
 const token = 'fixture-customer-' + name + (provider === 'claude' ? '-claude' : '') + '-token';
+const liveFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const response = await liveFetch(input, init);
+  const target = new URL(input instanceof Request ? input.url : input);
+  if (!response.ok && target.origin === process.env.MCP_SERVICEOPS_ORIGIN &&
+      ["/api/v1/mcp/customer/workload", "/api/v1/mcp/customer/assignment-preview"].includes(target.pathname)) {
+    const body = await response.clone().json().catch(() => null);
+    const code = body?.code ?? body?.detail;
+    const allowed = ["KERNEL_ERROR","KERNEL_UNREACHABLE","KERNEL_UNAUTHORIZED","KERNEL_NOT_CONFIGURED",
+      "KERNEL_RESULT_INVALID","KERNEL_RESULT_NOT_ACTIONABLE","PROPOSAL_TOO_LARGE","PROPOSAL_RATE_LIMITED",
+      "PROPOSAL_CONFLICT","PROPOSAL_IN_PROGRESS","PLAN_FEATURE_REQUIRED","PLAN_USAGE_LIMIT","FORBIDDEN",
+      "MCP_OWNER_ONLY","MCP_DELEGATION_DENIED","MCP_CONNECTION_DISABLED","MCP_CORE_UNAVAILABLE"];
+    console.log("SO_MCP_HTTP_ERROR=" + response.status + ":" + (allowed.includes(code) ? code : "UNKNOWN"));
+  }
+  return response;
+};
 const app = createApp(config, {
   async verifyAccessToken(value) {
     // Synthetic identity provider boundary only; real claims normalization.
