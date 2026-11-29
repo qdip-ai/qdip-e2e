@@ -212,6 +212,10 @@ def main() -> int:
         phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
         classes = re.findall(r"^SO_MCP_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|OperationalError|CoreError|ConnectError|OTHER)$", source, re.MULTILINE)
         print("SO_MCP_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
+        operations = re.findall(r"^SO_MCP_OPERATION=(WORKLOAD_DENIED|WORKLOAD_RETURNED|PREVIEW_DENIED|PREVIEW_RETURNED)$", source, re.MULTILINE)
+        codes = re.findall(r"^SO_MCP_TOOL_ERROR=(FORBIDDEN|UNAUTHORIZED|INCOMPATIBLE_VERSION|INVALID_REQUEST|OAUTH_SCOPE_REQUIRED|SDK_UNAVAILABLE|INTERNAL_ERROR)$", source, re.MULTILINE)
+        print("SO_MCP_LAST_OPERATIONS=" + ",".join(operations[-2:]))
+        print("SO_MCP_TOOL_ERRORS=" + ",".join(codes[-2:]))
         if status != "PASS":
             print("SO_MCP_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
         elif (source.count("SERVICEOPS_MCP_CUSTOMER_E2E=PASS") != 1
