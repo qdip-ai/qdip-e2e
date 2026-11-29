@@ -1,7 +1,7 @@
 """Independent loopback customer MCP E2E; only the identity provider is synthetic.
 
 Run on the existing isolated E2E runner with pinned product checkouts and native Mongo.
-No production credentials, live customer data, mocked service responses or Worker.
+No production credentials, live customer data or mocked service responses. Actual scoped Worker and Kernel.
 """
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def run_so():
     from cryptography.hazmat.primitives import serialization
     from types import SimpleNamespace
     from serviceops_api import auth
-    from serviceops_api.app import app, http_client
+    from serviceops_api.app import app, http_client, kernel_http_client
 
     public = serialization.load_pem_public_key(Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes())
     # Provider JWKS is the only substituted dependency; actual JWT signature,
@@ -95,7 +95,12 @@ def run_so():
                           timeout=10, follow_redirects=False) as client:
             yield client
 
+    async def isolated_solver():
+        async with httpx.AsyncClient(verify=os.environ['E2E_CERT'], trust_env=False, follow_redirects=False) as client:
+            yield client
+
     app.dependency_overrides[http_client] = isolated_http
+    app.dependency_overrides[kernel_http_client] = isolated_solver
     uvicorn.run(app, host="127.0.0.1", port=18444, lifespan="off",
                 ssl_certfile=os.environ["E2E_CERT"], ssl_keyfile=os.environ["E2E_TLS_KEY"],
                 access_log=False)
@@ -129,6 +134,17 @@ def scenario(core_path, so_path, mcp_path):
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     script = Path(__file__).resolve()
     key = secrets.token_hex(32)
+    worker_key = secrets.token_hex(32)
+    # Pin the expected manifest independently before the actual SDK registers.
+    sys.path.insert(0, str(so_path / 'worker'))
+    from serviceops_worker.__main__ import INPUT_SCHEMA
+    from app.plugins.registration_catalog import registration_digest, remote_catalog_id
+    expected_digest = registration_digest({
+        'kind': 'remote', 'tenant_id': ORG, 'plugin_id': PLUGIN, 'version': '0.1.0',
+        'worker_key_id': 'fixture-worker', 'manifest_version': '1.0.0',
+        'capabilities': {CAPABILITY: '1'},
+        'capability_contracts': {CAPABILITY: {'version': '1', 'required_scopes': [], 'input_schema': INPUT_SCHEMA}},
+    })
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         tmp = Path(tmp)
         cert, tls_key, jwt_public = (tmp / name for name in ("cert.pem", "tls.key", "jwt.pem"))
@@ -154,7 +170,7 @@ def scenario(core_path, so_path, mcp_path):
             MCP_RESOURCE_URL=MCP_RESOURCE, MCP_OAUTH_PROFILE="zitadel_project_roles",
             MCP_ZITADEL_PROJECT_ID=MCP_PROJECT, MCP_ZITADEL_ORGANIZATION_ID=EXTERNAL_ORG,
             MCP_ALLOWED_CLIENT_IDS=AGENT+","+CLAUDE, QDIP_GATEWAY_URL=CORE_URL, QDIP_API_KEY=key,
-            MCP_SERVICEOPS_ORIGIN=SO_URL)
+            MCP_SERVICEOPS_ORIGIN=SO_URL, QDIP_TRUSTED_REMOTE_MANIFESTS=expected_digest)
         # Unique synthetic database name; refuse to overwrite any existing records.
         mongo = MongoClient(MONGO, serverSelectionTimeoutMS=5000)
         db = mongo.get_default_database()
@@ -165,6 +181,10 @@ def scenario(core_path, so_path, mcp_path):
         db["org_api_keys"].insert_one({"id": "fixture-scoped", "org_id": ORG,
             "key_hash": hashlib.sha256(key.encode()).hexdigest(), "revoked_at": None,
             "scopes": ["plugins:read", "plugins:execute"], "plugin_id": PLUGIN,
+            "allowed_capabilities": [CAPABILITY]})
+        db["org_api_keys"].insert_one({"id": "fixture-worker", "org_id": ORG,
+            "key_hash": hashlib.sha256(worker_key.encode()).hexdigest(), "revoked_at": None,
+            "scopes": ["plugins:register"], "plugin_id": PLUGIN,
             "allowed_capabilities": [CAPABILITY]})
         db["sdk_application_owners"].insert_one({"organization_id": ORG, "plugin_id": PLUGIN,
             "zitadel_issuer": ISSUER, "zitadel_organization_id": EXTERNAL_ORG,
@@ -188,13 +208,21 @@ def scenario(core_path, so_path, mcp_path):
                 owner = core.bootstrap(company, f"owner-{name}")
                 link_identity(core, issuer=ISSUER, subject=SUBJECTS[name],
                               organization_id=company, membership_id=f"owner-{name}")
+                core.add_member(owner, f"worker-{name}", "worker")
+                core.save_member_profile(owner, f"worker-{name}", display_name="Synthetic worker",
+                                         availability={"days": list(range(7))})
                 core.create_customer(owner, f"client-{name}", "Synthetic customer")
                 version = core.publish_workflow(owner, f"workflow-{name}", 1, {
                     "name": "Synthetic workflow", "customer_acceptance": False,
                     "stages": [{"id": "stage", "name": "Stage"}],
                     "tasks": [{"id": "task", "stage_id": "stage", "name": "Task", "skills": []}]})
                 for n in range(count):
-                    core.create_order(owner, f"client-{name}", version, "Synthetic order", key=f"order-{n}")
+                    order = core.create_order(owner, f"client-{name}", version, "Synthetic order",
+                                              order_id=f"order-{name}-{n}", key=f"order-{n}")
+                    order = core.update_order(owner, order.id, order.revision, subject=order.subject,
+                        context=order.context, scheduled_at="2026-12-07T09:00:00+01:00",
+                        due_at=None, key=f"schedule-{n}")
+                    core.confirm_order(owner, order.id, order.revision, key=f"confirm-{n}")
             plans.start_trial(core, "tenant-b", "fixture")
         finally:
             core.close()
@@ -230,6 +258,29 @@ def scenario(core_path, so_path, mcp_path):
                 wait_http(p, CORE_URL if mode == "core" else SO_URL, str(cert),
                           "/health" if mode == "core" else "/readyz")
                 print(f"SO_MCP_PHASE={mode.upper()}_READY", flush=True)
+            worker = subprocess.Popen([str(so_path / "worker/.venv/bin/python"), "-m", "serviceops_worker"],
+                cwd=so_path / "worker", env=dict(env, PYTHONPATH=str(so_path / "worker"),
+                    QDIP_REMOTE_URL="wss://127.0.0.1:18443/api/v1/remote-plugins/connect",
+                    QDIP_REMOTE_API_KEY=worker_key),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            processes.append(worker)
+            catalog = db["plugin_publications"]
+            catalog_id = remote_catalog_id(ORG, PLUGIN)
+            for _ in range(150):
+                assert worker.poll() is None
+                row = catalog.find_one({"_id": catalog_id})
+                if row:
+                    break
+                time.sleep(.2)
+            else:
+                raise RuntimeError("Worker registration unavailable")
+            assert row["registration"]["manifest_sha256"] == expected_digest
+            assert row["security"]["state"] == "pending_review"
+            # Exact synthetic fixture approval, not a bypass of the live admission predicate.
+            assert catalog.update_one({"_id": catalog_id, "registration.manifest_sha256": expected_digest},
+                {"$set": {"security": {"state": "approved", "approval_source": "trusted_first_party_manual",
+                                      "approved_manifest_sha256": expected_digest}}}).matched_count == 1
+            print("SO_MCP_PHASE=WORKER_ADMITTED", flush=True)
             metadata_process = subprocess.Popen(
                 ["node", "test/e2e-serviceops-customer.mjs", "metadata"],
                 cwd=mcp_path, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -343,6 +394,17 @@ def scenario(core_path, so_path, mcp_path):
                 response = http.get(setup_url, headers=headers("a"))
                 assert response.status_code == 503
                 assert response.json()["detail"] == "MCP_SETUP_METADATA_UNAVAILABLE"
+                # Neither preview nor analysis may create an assignment or persisted proposal.
+                store = ServiceOpsCore(env["SERVICEOPS_DB_PATH"])
+                try:
+                    assert store.db.execute("SELECT COUNT(*) FROM assignment_proposals").fetchone()[0] == 0
+                    for name in ("a", "b"):
+                        from serviceops_core import Actor
+                        owner = Actor(f"tenant-{name}", f"owner-{name}")
+                        assert all(not order.assignments for order in store.list_orders(owner))
+                finally:
+                    store.close()
+                print("SO_MCP_PHASE=READ_ONLY_KERNEL_PREVIEW", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         finally:
