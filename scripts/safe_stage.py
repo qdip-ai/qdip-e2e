@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ALLOWED = {
@@ -26,6 +27,51 @@ ALLOWED = {
     "ro-national-graph", "ro-national-geocoder", "ro-prepared-runtime", "ro-prepared-index-ready",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
+
+_OSM_PROGRESS = re.compile(
+    r"^(?:#\d+ \d+(?:\.\d+)? )?"
+    r"(QDIP_OSM_(?:DOWNLOAD_START|INDEX_START|INDEX_PASS)="
+    r"(?:warsaw|berlin|kyiv|krakow|poland)|"
+    r"QDIP_OSM_TRANSFER=(?:warsaw|berlin|kyiv|krakow|poland)"
+    r" attempt=[0-9]{1,2} bytes=[0-9]{1,12} curl=[0-9]{1,3} http=[0-9]{3}|"
+    r"QDIP_OSM_VERIFIED=(?:warsaw|berlin|kyiv|krakow|poland) bytes=[0-9]{1,12}|"
+    r"QDIP_OSM_CHECKSUM_ERROR=(?:warsaw|berlin|kyiv|krakow|poland) curl=[0-9]{1,3})$"
+)
+
+
+def run_geocoder_build(command: list[str], cwd: str, path: Path, timeout: int) -> int:
+    """Keep raw build logs private; emit only complete allowlisted progress lines."""
+    deadline = time.monotonic() + timeout
+    with path.open("wb") as log, subprocess.Popen(
+        command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+        env=os.environ.copy(),
+    ) as process, path.open("r", encoding="utf-8", errors="replace") as reader:
+        def drain() -> None:
+            while True:
+                offset = reader.tell()
+                line = reader.readline()
+                if not line.endswith("\n"):
+                    reader.seek(offset)
+                    return
+                match = _OSM_PROGRESS.fullmatch(line.rstrip("\r\n"))
+                if match:
+                    print(match.group(1), flush=True)
+
+        while process.poll() is None:
+            drain()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                drain()
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                process.wait(timeout=min(10, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+        drain()
+        return process.returncode
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -48,17 +94,21 @@ def main() -> int:
         return 2
     path = Path(temp) / f"qdip-{args.stage}.log"
     try:
-        with path.open("wb") as log:
-            completed = subprocess.run(
-                command,
-                cwd=args.cwd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=args.timeout,
-                check=False,
-                env=os.environ.copy(),
-            )
-        status = "PASS" if completed.returncode == 0 else "FAIL"
+        if args.stage == "ro-national-geocoder":
+            returncode = run_geocoder_build(command, args.cwd, path, args.timeout)
+        else:
+            with path.open("wb") as log:
+                completed = subprocess.run(
+                    command,
+                    cwd=args.cwd,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=args.timeout,
+                    check=False,
+                    env=os.environ.copy(),
+                )
+            returncode = completed.returncode
+        status = "PASS" if returncode == 0 else "FAIL"
     except subprocess.TimeoutExpired:
         status = "TIMEOUT"
     except (OSError, ValueError):

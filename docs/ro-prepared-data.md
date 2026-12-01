@@ -19,3 +19,8 @@ Each tag includes RO_DATASET_REVISION and the data recipe content hash
 data. OSM data © OpenStreetMap contributors (ODbL), extracts from BBBike and
 Geofabrik. The first preparation may take a long time. Never interpret a missing
 data artifact as a product test pass. No production deployment is changed.
+
+On the existing pre-merge branch, an explicit commit message [ro-data-prepare]
+also triggers the separate preparation lane. Other pushes never trigger data imports.
+The geocoder download resumes partial transfers, verifies the provider checksum and
+publishes bounded region/byte/HTTP progress only. Existing graph keys are unchanged.
