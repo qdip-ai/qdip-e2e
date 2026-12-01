@@ -22,6 +22,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
+    "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
 }
 
 def main() -> int:

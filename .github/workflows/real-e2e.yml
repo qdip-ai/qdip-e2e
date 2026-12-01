@@ -7,6 +7,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'scripts/serviceops_ro_e2e.py'
       - 'scripts/serviceops_mcp_e2e.py'
       - 'scripts/serviceops_mcp_e2e.mjs'
       - '.github/workflows/real-e2e.yml'
@@ -352,3 +353,62 @@ jobs:
         run: |
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
           python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
+
+  serviceops-ro-sdk03:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/ro-so-sdk03-e2e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned Core
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          ref: 37da6b8927578f2a8e3c59dd8088c3c177865e7d
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: backend
+          persist-credentials: false
+      - name: Checkout pinned ServiceOps
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-serviceops
+          ref: bd4895b55da91d760de63d96060515ff6a0b0381
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: serviceops
+          persist-credentials: false
+      - name: Checkout pinned RO
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: de38415a117cdc02a22946d140e56b0f1a2396b8
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: ro
+          persist-credentials: false
+      - name: Record immutable candidate revisions
+        run: |
+          for repo in backend serviceops ro suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install existing ServiceOps package and disposable Mongo client
+        run: python suite/scripts/safe_stage.py --timeout 300 serviceops-install -- python -m pip install ./serviceops "pymongo>=4.9,<5"
+      - name: Build exact private ingress image
+        run: python suite/scripts/safe_stage.py --timeout 900 ro-ingress-image -- docker build -f backend/services/route_optimizer_worker/Dockerfile.sdk03-ingress -t qdip-ro-ingress-e2e backend
+      - name: Build actual RO Worker and existing TLS edge image
+        run: |
+          python suite/scripts/safe_stage.py --timeout 600 ro-worker-image -- docker build -f ro/services/route_optimizer_worker/Dockerfile -t qdip-ro-worker-e2e ro
+          python suite/scripts/safe_stage.py --timeout 300 ro-edge-image -- docker build -f ro/apps/demo/Dockerfile -t qdip-ro-edge-e2e ro
+      - name: Build real Warsaw road graph
+        run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.warsaw -t qdip-ro-osrm-e2e ro
+      - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
+        run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro
