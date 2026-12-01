@@ -8,6 +8,7 @@ through the same TLS edge and ingress, with Warsaw and Krakow road graphs. No pr
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import secrets
@@ -35,7 +36,7 @@ COORD = "route-optimizer.customer-coordinate-vrp.v1"
 ADDRESS = "route-optimizer.customer-address-vrp.v1"
 EDGE = "https://127.0.0.1:18443"
 SO = "http://127.0.0.1:18444"
-CORE = "http://127.0.0.1:18445"
+CORE = "https://127.0.0.1:18445"
 PROVISION = "/api/v1/private-resource-access/applications/serviceops/ro-credential"
 PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
@@ -218,7 +219,100 @@ def check_serviceops_startup() -> None:
             stop_serviceops(process)
 
 
-def scenario(ro: Path, temp: Path) -> None:
+def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
+    """Actual operator + Core HTTPS; Railway provider boundary is synthetic."""
+    sys.path.insert(0, str(backend))
+    from scripts import plugin_provision_once as op
+    from scripts.provision_remote_credentials import Core
+    from scripts.sdk_credential_reconciler import RailwayOps
+
+    project, env, service, worker = (
+        "00000000-0000-4000-8000-00000000000" + n for n in ("1", "2", "3", "4")
+    )
+
+    class FixtureRailway(RailwayOps):
+        def __init__(self):
+            super().__init__("synthetic-fixture", project, env)
+            self.pending = None
+            self.values = {}
+            self.commits = 0
+
+        def query(self, document, variables=None):
+            if "environmentStagedChanges(" in document:
+                return {"environmentStagedChanges": None}
+            if "environmentStageChanges(" in document:
+                assert variables["e"] == env and variables["merge"] is False
+                patch = variables["input"]["services"]
+                assert set(patch) == {service}
+                self.pending = patch[service]["variables"]
+                assert set(self.pending) == {op.SO_RO_VARIABLE, op.SO_RO_VARIABLE + "_ID"}
+                assert self.pending[op.SO_RO_VARIABLE]["isSealed"] is True
+                assert self.pending[op.SO_RO_VARIABLE + "_ID"]["isSealed"] is False
+                return {"environmentStageChanges": {"id": "fixture-patch"}}
+            if "environmentPatchCommitStaged(" in document:
+                assert self.pending is not None and variables["e"] == env
+                self.values, self.pending = self.pending, None
+                self.commits += 1
+                return {"environmentPatchCommitStaged": True}
+            assert variables == {"p": project, "e": env, "s": service}
+            return {
+                "environment": {"variables": {"edges": [
+                    {"node": {"name": name, "serviceId": service, "isSealed": item["isSealed"]}}
+                    for name, item in self.values.items()
+                ]}},
+                "variables": {name: item["value"] for name, item in self.values.items()
+                              if not item["isSealed"]},
+            }
+
+    spec = op.load_spec(json.dumps({
+        "environment": "production",
+        "core": {"origin": CORE, "org_id": ORG_A, "zitadel_org_id": "101",
+                 "project_id": "00000000-0000-4000-8000-000000000005",
+                 "environment_id": "00000000-0000-4000-8000-000000000006",
+                 "service_id": "00000000-0000-4000-8000-000000000007",
+                 "service_name": "core", "operator_service_id": "00000000-0000-4000-8000-000000000008"},
+        "target": {"project_id": project, "environment_id": env,
+                   "environment_name": "development", "service_id": worker,
+                   "service_name": "serviceops-worker", "token_env": "OPS_RAILWAY_PROJECT_TOKEN",
+                   "caller_service_id": service, "caller_service_name": "serviceops"},
+        "plugin": {"id": "qdip-serviceops", "version": "1", "capabilities": {"serviceops.assignment.propose": "1"}},
+        "credentials": [
+            {"name": "fixture/worker", "scopes": ["plugins:register"], "capabilities": ["serviceops.assignment.propose"],
+             "variable": "WORKER_KEY"},
+            {"name": "fixture/caller", "scopes": ["plugins:read", "plugins:execute"],
+             "capabilities": ["serviceops.assignment.propose"], "variable": "CALLER_KEY", "service": "caller"},
+        ],
+        "key_ttl_days": 30, "application": None, "actor": "fixture",
+        "review_reference": "qdip-ai/qdip-core/pull/833",
+    }))
+    rail, core = FixtureRailway(), Core(CORE, platform)
+    old_ca = os.environ.get("SSL_CERT_FILE")
+    os.environ["SSL_CERT_FILE"] = str(cert)
+    try:
+        op.verified_org(core, spec)
+        op.issue_serviceops_ro_provisioner(core, rail, spec)
+        op.issue_serviceops_ro_provisioner(core, rail, spec)
+    finally:
+        if old_ca is None:
+            os.environ.pop("SSL_CERT_FILE", None)
+        else:
+            os.environ["SSL_CERT_FILE"] = old_ca
+    assert rail.commits == 1
+    secret = rail.values[op.SO_RO_VARIABLE]["value"]
+    key_id = rail.values[op.SO_RO_VARIABLE + "_ID"]["value"]
+    record = db.org_api_keys.find_one({"id": key_id})
+    assert record["key_hash"] == hashlib.sha256(secret.encode()).hexdigest()
+    assert record["org_id"] == ORG_A and record["scopes"] == ["plugins:read"]
+    assert record["allowed_capabilities"] == [PROVISION_CAP] and record["plugin_id"] == "qdip-serviceops"
+    assert record["expires_at"] is not None
+    assert db.org_api_keys.count_documents({"allowed_capabilities": PROVISION_CAP}) == 1
+    assert db.organizations.count_documents({}) == 2
+    assert db.sdk_credential_reconcile_locks.count_documents({}) == 0
+    print("SO_RO_OPERATOR_BOOTSTRAP=PASS", flush=True)
+    return secret
+
+
+def scenario(ro: Path, temp: Path, backend: Path) -> None:
     cert, tls_key, jwt_public, signer = create_identity_fixture(temp)
     # Railway terminates TLS at the edge; test TLS locally without changing proxy locations.
     template = (ro / "apps/demo/nginx.conf.template").read_text()
@@ -229,7 +323,7 @@ def scenario(ro: Path, temp: Path) -> None:
     template = template.replace("listen [::]:${PORT};", "listen [::]:${PORT} ssl;")
     overlay = temp / "default.conf.template"
     overlay.write_text(template)
-    keys = {label: secrets.token_hex(32) for label in ("wrong", "platform", "provisioner", "assignment")}
+    keys = {label: secrets.token_hex(32) for label in ("wrong", "platform", "assignment")}
     signing, attestation = secrets.token_hex(32), secrets.token_hex(32)
     print("SO_RO_PHASE=NETWORK", flush=True)
     docker("network", "create", NETWORK)
@@ -245,10 +339,12 @@ def scenario(ro: Path, temp: Path) -> None:
         raise RuntimeError("Mongo not ready")
     db = mongo.get_default_database()
     assert not db.list_collection_names()
+    created_at = datetime.now(timezone.utc).isoformat()
     db.organizations.insert_many([
-        {"id": ORG_A, "status": "active", "identity_provider": "zitadel",
-         "zitadel_issuer": ISSUER, "zitadel_organization_id": "101"},
-        {"id": ORG_B, "status": "active"},
+        {"id": ORG_A, "name": "Synthetic app owner", "status": "active", "identity_provider": "zitadel",
+         "zitadel_issuer": ISSUER, "zitadel_organization_id": "101", "created_at": created_at,
+         "ownership_verified_at": created_at},
+        {"id": ORG_B, "name": "Synthetic unrelated owner", "status": "active", "created_at": created_at},
     ])
     db.sdk_application_owners.insert_one({
         "organization_id": ORG_A, "plugin_id": "qdip-serviceops", "status": "active",
@@ -258,22 +354,37 @@ def scenario(ro: Path, temp: Path) -> None:
     })
     for name, org, plugin, cap, scopes in (
         ("wrong", ORG_B, "route-optimizer", ADDRESS, ["plugins:execute"]),
-        ("provisioner", ORG_A, "qdip-serviceops", PROVISION_CAP, ["plugins:read"]),
         ("assignment", ORG_A, "qdip-serviceops", "serviceops.assignment.propose", ["plugins:read", "plugins:execute"]),
     ):
         db.org_api_keys.insert_one({
             "id": "fixture-" + name, "org_id": org, "key_hash": hashlib.sha256(
                 keys[name].encode()).hexdigest(), "revoked_at": None, "scopes": scopes,
             "plugin_id": plugin, "allowed_capabilities": [cap],
+            "name": "fixture-" + name, "key_prefix": keys[name][:12],
+            "environment": "production", "created_at": created_at,
+            "created_by": "fixture", "expires_at": None,
         })
     # Actual deployed Core API router/middleware; no mock provisioning response.
     start(CONTAINERS[5], "ro-provisioner", "qdip-ro-provisioner-e2e",
-          ["-p", "127.0.0.1:18445:8000"],
+          ["-p", "127.0.0.1:18445:8000",
+           "-v", str(cert) + ":/test-certs/cert.pem:ro",
+           "-v", str(tls_key) + ":/test-certs/tls.key:ro"],
           {"API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
            "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"},
           command=["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
-                   "--lifespan", "off", "--no-access-log"])
-    wait_container_http(CONTAINERS[5], "http://127.0.0.1:8000/health")
+                   "--lifespan", "off", "--no-access-log",
+                   "--ssl-certfile", "/test-certs/cert.pem", "--ssl-keyfile", "/test-certs/tls.key"])
+    with httpx.Client(verify=str(cert), trust_env=False, timeout=1) as client:
+        for _ in range(90):
+            try:
+                if client.get(CORE + "/health").status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(1)
+        else:
+            raise RuntimeError("Core HTTPS not ready")
+    keys["provisioner"] = provision_server_key(backend, cert, keys["platform"], db)
     print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
     start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
@@ -325,7 +436,7 @@ def scenario(ro: Path, temp: Path) -> None:
 
         with httpx.Client(verify=str(cert), trust_env=False, timeout=140,
                           follow_redirects=False) as edge, httpx.Client(
-                trust_env=False, timeout=60, follow_redirects=False) as so:
+                verify=str(cert), trust_env=False, timeout=60, follow_redirects=False) as so:
             wait_http(edge, EDGE + "/health")
             wait_http(so, SO + "/health", process)
             print("SO_RO_PHASE=HTTP_READY", flush=True)
@@ -335,6 +446,7 @@ def scenario(ro: Path, temp: Path) -> None:
             assert so.post(connect, headers=headers("a", org="tenant-b"), json=options).status_code == 403
             assert so.post(connect, headers=headers("a"), json={**options, "credential": "not-allowed-fixture"}).status_code == 422
             for label in ("wrong", "platform", "assignment"):
+                assert so.get(CORE + PROVISION, headers={"X-API-Key": keys[label]}).status_code in (401, 403)
                 response = so.post(CORE + PROVISION, headers={"X-API-Key": keys[label]},
                                    json={"company_id": "tenant-a"})
                 assert response.status_code in (401, 403)
@@ -476,7 +588,9 @@ def scenario(ro: Path, temp: Path) -> None:
             confirmed = so.post(SO + "/api/v1/orders/order-b/confirm", headers=headers("b"),
                                 json={"revision": order.json()["revision"], "key": "confirm-b"})
             assert confirmed.status_code == 200
-            assert set(db.list_collection_names()) <= {"organizations", "org_api_keys", "sdk_application_owners"}
+            assert set(db.list_collection_names()) <= {
+                "organizations", "org_api_keys", "sdk_application_owners", "sdk_credential_reconcile_locks"}
+            assert db.sdk_credential_reconcile_locks.count_documents({}) == 0
             print("SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS", flush=True)
     finally:
         stop_serviceops(process)
@@ -487,7 +601,7 @@ def main() -> None:
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
         try:
-            scenario(Path(sys.argv[1]).resolve(), Path(folder).resolve())
+            scenario(Path(sys.argv[1]).resolve(), Path(folder).resolve(), Path(sys.argv[2]).resolve())
         except Exception as exc:
             # Report only a line number in this public test, never a private traceback.
             frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
