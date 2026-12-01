@@ -43,7 +43,7 @@ PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
-              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test", "qdip-ro-geocoder-test")
+              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test", "qdip-ro-geocoder-test", "qdip-ro-osrm-poland-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
 STOP = {"latitude": 52.2301, "longitude": 21.0124}
 KRAKOW_DEPOT = {"latitude": 50.0647, "longitude": 19.9450}
@@ -379,6 +379,15 @@ def geocoder_fixture(path: Path) -> None:
     with sqlite3.connect(path) as db:
         db.execute("""CREATE TABLE points (city TEXT, street TEXT, house TEXT,
             lat REAL, lon REAL, PRIMARY KEY (city,street,house,lat,lon))""")
+        db.execute("""CREATE TABLE poland_points (locality TEXT, street TEXT, house TEXT,
+            postcode TEXT, lat REAL, lon REAL, PRIMARY KEY (locality,street,house,postcode,lat,lon))""")
+        db.executemany("INSERT INTO poland_points VALUES (?,?,?,?,?,?)", [
+            ("warszawa", "testowa", "1", "", DEPOT["latitude"], DEPOT["longitude"]),
+            ("krakow", "testowa", "1", "", KRAKOW_DEPOT["latitude"], KRAKOW_DEPOT["longitude"]),
+            ("gdansk", "testowa", "1", "", 54.3520, 18.6466),
+            ("nowa wies", "", "7", "32-001", KRAKOW_DEPOT["latitude"], KRAKOW_DEPOT["longitude"]),
+            ("nowa wies", "", "7", "11-001", DEPOT["latitude"], DEPOT["longitude"]),
+        ])
         for city, depot in (("warsaw", DEPOT), ("krakow", KRAKOW_DEPOT)):
             lat, lon = depot["latitude"], depot["longitude"]
             db.executemany("INSERT INTO points VALUES (?,?,?,?,?)", [
@@ -471,6 +480,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     start(CONTAINERS[6], "ro-osrm-krakow", "qdip-ro-osrm-krakow-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+    start(CONTAINERS[8], "ro-osrm-poland", "qdip-ro-osrm-poland-e2e", env={
+        "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     fixture_db = temp / "geocoder.sqlite"
     geocoder_fixture(fixture_db)
     geocoder_token = secrets.token_hex(32)
@@ -487,10 +498,12 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         "QDIP_RO_PRIVATE_HMAC_SECRET": signing,
         "QDIP_ROUTE_OSRM_WARSAW": "http://ro-osrm:5000",
         "QDIP_ROUTE_OSRM_KRAKOW": "http://ro-osrm-krakow:5000",
+        "QDIP_ROUTE_OSRM_POLAND": "http://ro-osrm-poland:5000",
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/ready")
     wait_container_http(CONTAINERS[2], "http://ro-osrm:5000/nearest/v1/driving/21.0122,52.2297")
     wait_container_http(CONTAINERS[2], "http://ro-osrm-krakow:5000/nearest/v1/driving/19.9450,50.0647")
+    wait_container_http(CONTAINERS[2], "http://ro-osrm-poland:5000/nearest/v1/driving/18.6466,54.3520")
     print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
         "API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
@@ -636,6 +649,44 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=invalid).status_code == 422
             print("SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS", flush=True)
             print("SO_RO_KRAKOW_FIELD_ADAPTER=PASS", flush=True)
+
+            print("SO_RO_PHASE=POLAND_COVERAGE", flush=True)
+            national = {"options": {"city": "poland", "locality": "Gdańsk", "depot_address": "Testowa 1"}}
+            assert so.post(connect, headers=headers("a"), json=national).status_code == 204
+            assert managed_key("a")["key"] == keys["a"]
+            module = next(m for m in so.get(SO + "/api/v1/modules", headers=headers("a")).json()
+                          if m["id"] == "ro")
+            assert module["options"] == national["options"] and module["state"] == "connected"
+            lookup = {"city": "poland", "depot_address": "7, Nowa Wieś"}
+            assert edge.post(resolve, json=lookup, headers={"X-API-Key": keys["a"]}).json()["detail"]["code"] == "GEOCODER_AMBIGUOUS"
+            lookup["depot_address"] = "7, Nowa Wieś, 32-001"
+            value = edge.post(resolve, json=lookup, headers={"X-API-Key": keys["a"]})
+            assert value.status_code == 200 and value.json()["depot"] == KRAKOW_DEPOT
+            for city in ("kyiv", "berlin"):
+                assert so.post(connect, headers=headers("a"), json={
+                    "options": {"city": city, "depot_address": "Testowa 1"}
+                }).status_code == 422
+            # Actual national graph, two distinct Polish cities. A long cross-city
+            # itinerary can be infeasible under the existing 480-minute shift.
+            national_payload = {"city": "poland", "driver_count": 1,
+                                "depot": {"latitude": 54.3520, "longitude": 18.6466},
+                                "deliveries": [{"id": "job", "latitude": 54.3525, "longitude": 18.6469}],
+                                "time_limit_seconds": 1}
+            national_route = edge.post(EDGE + "/api/v1/customer-routes/solve",
+                                       json=national_payload, headers={"X-API-Key": keys["a"]})
+            assert national_route.status_code == 200
+            assert national_route.json()["city"] == "poland"
+            assert national_route.json()["graph_id"].startswith("osrm-private/poland/mld/")
+            assert_result(national_route.json())
+            national_payload["depot"], national_payload["deliveries"] = DEPOT, [{"id": "job", **STOP}]
+            national_route = edge.post(EDGE + "/api/v1/customer-routes/solve",
+                                       json=national_payload, headers={"X-API-Key": keys["a"]})
+            assert national_route.status_code == 200
+            assert national_route.json()["graph_id"].startswith("osrm-private/poland/mld/")
+            assert_result(national_route.json())
+            # Restore legacy fixtures for the pre-existing lifecycle regression.
+            assert so.post(connect, headers=headers("a"), json=options).status_code == 204
+            print("SO_RO_POLAND_NATIONAL_GRAPH=PASS", flush=True)
 
             print("SO_RO_PHASE=DENIALS", flush=True)
             foreign = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
