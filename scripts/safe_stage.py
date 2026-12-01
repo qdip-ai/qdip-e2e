@@ -22,6 +22,8 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
+    "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
+    "serviceops-ro-startup",
 }
 
 def main() -> int:
@@ -230,6 +232,41 @@ def main() -> int:
         else:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
+    if args.stage in {"serviceops-ro-startup", "serviceops-ro-e2e"} and path.exists():
+        # Fixed labels and public test line only; never output private logs.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        phases = re.findall(r"^SO_RO_PHASE=(NETWORK|MONGO_SEEDED|ROAD_READY|INGRESS_LIVE|SEED_SO|SO_SEEDED|HTTP_READY|CONNECT|PROBE|PROPOSAL|DENIALS|FIELD_SCHEDULE|REVOCATION|OUTAGE)$", source, re.MULTILINE)
+        print("SO_RO_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
+        child = re.findall(r"^SO_RO_CHILD_PHASE=(APP_IMPORT|JWT_FIXTURE|UVICORN|UVICORN_RETURNED)$", source, re.MULTILINE)
+        errors = re.findall(r"^SO_RO_CHILD_ERROR_CLASS=(ModuleNotFoundError|ImportError|FileNotFoundError|OSError|RuntimeError|SystemExit|ValueError|TypeError|NameError|AttributeError|AssertionError|ValidationError|KeyError|PermissionError|SyntaxError)$", source, re.MULTILINE)
+        missing = re.findall(r"^SO_RO_CHILD_MISSING=(serviceops_api|serviceops_core|uvicorn|httpx|jwt|fastapi|pydantic|PIL|reportlab|qrcode|cryptography|OTHER)$", source, re.MULTILINE)
+        exits = re.findall(r"^SO_RO_CHILD_EXIT=(-?[0-9]{1,3})$", source, re.MULTILINE)
+        print("SO_RO_CHILD_LAST_PHASE=" + (child[-1] if child else "UNKNOWN"))
+        if errors:
+            print("SO_RO_CHILD_ERROR_CLASS=" + errors[-1])
+        if missing:
+            print("SO_RO_CHILD_MISSING=" + missing[-1])
+        if exits:
+            print("SO_RO_CHILD_EXIT=" + exits[-1])
+        if status != "PASS":
+            lines = re.findall(r"^SO_RO_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
+            classes = re.findall(r"^SO_RO_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|AttributeError|CoreError|HTTPException|ConnectError|ReadTimeout|OperationFailure)$", source, re.MULTILINE)
+            print("SO_RO_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
+            print("SO_RO_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
+        elif args.stage == "serviceops-ro-startup":
+            if source.count("SO_RO_STARTUP=PASS") != 1:
+                status = "FAIL"
+            else:
+                print("SO_RO_STARTUP=PASS")
+        else:
+            markers = ("SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
+                       "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
+                       "SO_RO_E2E_RESULT=PASS")
+            if any(source.count(marker) != 1 for marker in markers):
+                status = "FAIL"
+            else:
+                for marker in markers:
+                    print(marker)
     print(f"QDIP_STAGE_{args.stage.upper().replace('-', '_')}={status}")
     return 0 if status == "PASS" else 1
 
