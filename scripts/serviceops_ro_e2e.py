@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 import httpx
 import jwt
@@ -109,7 +110,8 @@ def seed_so(path: Path) -> None:
             order = core.create_order(owner, f"client-{name}", workflow, "Synthetic order",
                                       order_id=f"order-{name}", key=f"order-{name}")
             core.update_order(owner, order.id, order.revision, subject=order.subject,
-                              context=dict(STOP), key=f"coordinates-{name}")
+                              context=dict(STOP), scheduled_at=None, due_at=None,
+                              key=f"coordinates-{name}")
             plans.start_trial(core, company, "fixture", "business")
     finally:
         core.close()
@@ -147,6 +149,7 @@ def scenario(ro: Path, temp: Path) -> None:
     overlay.write_text(template)
     keys = {label: secrets.token_hex(32) for label in ("a", "b", "wrong", "platform")}
     signing, attestation = secrets.token_hex(32), secrets.token_hex(32)
+    print("SO_RO_PHASE=NETWORK", flush=True)
     docker("network", "create", NETWORK)
     start(CONTAINERS[4], "ro-mongo", "mongo:8.0", ["-p", "127.0.0.1:27019:27017"])
     mongo = MongoClient(MONGO, serverSelectionTimeoutMS=1000)
@@ -167,6 +170,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 keys[name].encode()).hexdigest(), "revoked_at": None, "scopes": ["plugins:execute"],
             "plugin_id": "route-optimizer", "allowed_capabilities": [cap],
         })
+    print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
     start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     start(CONTAINERS[2], "ro-worker", "qdip-ro-worker-e2e", env={
@@ -175,6 +179,7 @@ def scenario(ro: Path, temp: Path) -> None:
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/ready")
     wait_container_http(CONTAINERS[2], "http://ro-osrm:5000/nearest/v1/driving/21.0122,52.2297")
+    print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
         "API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
         "ROUTE_CUSTOMER_API_ENABLED": "true", "ROUTE_CUSTOMER_ADDRESS_API_ENABLED": "true",
@@ -182,6 +187,7 @@ def scenario(ro: Path, temp: Path) -> None:
         "ROUTE_CUSTOMER_WORKER_SECRET": signing, "ROUTE_CUSTOMER_PREAUTH_REQUESTS_PER_MINUTE": "100",
         "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"})
     wait_container_http(CONTAINERS[1], "http://127.0.0.1:8000/health")
+    print("SO_RO_PHASE=INGRESS_LIVE", flush=True)
     start(CONTAINERS[0], "ro-edge", "qdip-ro-edge-e2e", [
         "-p", "127.0.0.1:18443:8080",
         "-v", str(overlay) + ":/etc/nginx/templates/default.conf.template:ro",
@@ -189,7 +195,9 @@ def scenario(ro: Path, temp: Path) -> None:
         "-v", str(tls_key) + ":/test-certs/tls.key:ro",
     ], {"PORT": "8080", "RO_SDK03_PROXY_ENABLED": "true"})
     db_path = temp / "serviceops.sqlite"
+    print("SO_RO_PHASE=SEED_SO", flush=True)
     seed_so(db_path)
+    print("SO_RO_PHASE=SO_SEEDED", flush=True)
     env = dict(os.environ, E2E_JWT_PUBLIC=str(jwt_public), SERVICEOPS_DB_PATH=str(db_path),
                SERVICEOPS_OIDC_ISSUER=ISSUER, SERVICEOPS_OIDC_AUDIENCE=PROJECT,
                SERVICEOPS_OIDC_CLIENT_ID="fixture-client", SERVICEOPS_RO_BASE_URL=EDGE,
@@ -209,13 +217,17 @@ def scenario(ro: Path, temp: Path) -> None:
                 trust_env=False, timeout=60, follow_redirects=False) as so:
             wait_http(edge, EDGE + "/health")
             wait_http(so, SO + "/health", process)
+            print("SO_RO_PHASE=HTTP_READY", flush=True)
             for name in ("a", "b"):
+                print("SO_RO_PHASE=CONNECT", flush=True)
                 response = so.post(SO + "/api/v1/modules/ro/connect", headers=headers(name),
                                    json={"credential": keys[name], "options": {
                                        "city": "warsaw", "depot": DEPOT}})
                 assert response.status_code == 204
+                print("SO_RO_PHASE=PROBE", flush=True)
                 probe = so.post(SO + "/api/v1/modules/ro/test", headers=headers(name))
                 assert probe.status_code == 200 and probe.json()["ok"] is True
+                print("SO_RO_PHASE=PROPOSAL", flush=True)
                 proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name),
                                    json={"order_ids": [f"order-{name}"], "driver_count": 1})
                 assert proposal.status_code == 200
@@ -226,6 +238,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 assert keys[name] not in so.get(SO + "/api/v1/modules", headers=headers(name)).text
             print("SO_RO_REAL_COORDINATE_CHAIN=PASS", flush=True)
 
+            print("SO_RO_PHASE=DENIALS", flush=True)
             foreign = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
                               json={"order_ids": ["order-b"], "driver_count": 1})
             assert foreign.status_code in (403, 404)
@@ -240,6 +253,7 @@ def scenario(ro: Path, temp: Path) -> None:
             assert edge.get(EDGE+"/api/v1/customer-routes/admin").status_code == 404
             print("SO_RO_TENANT_AND_EDGE_DENIALS=PASS", flush=True)
 
+            print("SO_RO_PHASE=FIELD_SCHEDULE", flush=True)
             scheduled = {"city": "warsaw", "driver_count": 1, "depot": DEPOT,
                          "deliveries": [{"id": "job", **STOP}], "time_limit_seconds": 1,
                          "field_schedule": {"version": "field-service.v1", "crews": [
@@ -264,6 +278,7 @@ def scenario(ro: Path, temp: Path) -> None:
             assert invalid.status_code == 422
             print("RO_FIELD_SERVICE_REAL_GRAPH=PASS", flush=True)
 
+            print("SO_RO_PHASE=REVOCATION", flush=True)
             assert db.org_api_keys.update_one({"id": "fixture-a"},
                                              {"$set": {"revoked_at": "fixture-revoked"}}).matched_count == 1
             denied = edge.post(target, json={}, headers={"X-API-Key": keys["a"]})
@@ -271,6 +286,7 @@ def scenario(ro: Path, temp: Path) -> None:
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
                                json={"order_ids": ["order-a"], "driver_count": 1})
             assert proposal.status_code == 200 and proposal.json()["status"] == "unavailable"
+            print("SO_RO_PHASE=OUTAGE", flush=True)
             docker("stop", CONTAINERS[2])
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("b"),
                                json={"order_ids": ["order-b"], "driver_count": 1})
@@ -297,6 +313,14 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
         try:
             scenario(Path(sys.argv[1]).resolve(), Path(folder).resolve())
+        except Exception as exc:
+            # Report only a line number in this public test, never a private traceback.
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+                      if Path(frame.filename).resolve() == Path(__file__).resolve()]
+            if frames:
+                print(f"SO_RO_PUBLIC_TEST_LINE={frames[-1].lineno}", flush=True)
+            print("SO_RO_ERROR_CLASS=" + type(exc).__name__, flush=True)
+            raise
         finally:
             subprocess.run(["docker", "rm", "-f", *CONTAINERS], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

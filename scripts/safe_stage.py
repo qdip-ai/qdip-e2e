@@ -231,6 +231,25 @@ def main() -> int:
         else:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
+    if args.stage == "serviceops-ro-e2e" and path.exists():
+        # Fixed labels and public test line only; never output private logs.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        phases = re.findall(r"^SO_RO_PHASE=(NETWORK|MONGO_SEEDED|ROAD_READY|INGRESS_LIVE|SEED_SO|SO_SEEDED|HTTP_READY|CONNECT|PROBE|PROPOSAL|DENIALS|FIELD_SCHEDULE|REVOCATION|OUTAGE)$", source, re.MULTILINE)
+        print("SO_RO_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
+        if status != "PASS":
+            lines = re.findall(r"^SO_RO_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
+            classes = re.findall(r"^SO_RO_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|AttributeError|CoreError|HTTPException|ConnectError|ReadTimeout|OperationFailure)$", source, re.MULTILINE)
+            print("SO_RO_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
+            print("SO_RO_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
+        else:
+            markers = ("SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
+                       "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
+                       "SO_RO_E2E_RESULT=PASS")
+            if any(source.count(marker) != 1 for marker in markers):
+                status = "FAIL"
+            else:
+                for marker in markers:
+                    print(marker)
     print(f"QDIP_STAGE_{args.stage.upper().replace('-', '_')}={status}")
     return 0 if status == "PASS" else 1
 
