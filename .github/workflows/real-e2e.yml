@@ -54,6 +54,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Bump explicitly to refresh OSM data; unrelated product commits reuse artifacts.
+  RO_DATASET_REVISION: '2026-12-01-r1'
+
 concurrency:
   group: qdip-real-e2e-${{ github.event_name }}-${{ github.event.client_payload.backend_branch || github.run_id }}
   cancel-in-progress: true
@@ -354,16 +358,71 @@ jobs:
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
           python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
 
-  serviceops-ro-sdk03:
+
+  serviceops-ro-data:
     if: >-
       github.event.repository.private == false &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'test/167-ro-base-address'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 130
     permissions:
       contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [warsaw, krakow, poland, geocoder]
+    concurrency:
+      group: ro-data-preparation-${{ matrix.kind }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned RO data recipes
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: 8787a686f3714224d82a6875adfb4c2fb96d571c
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: ro
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify artifact reuse and invalidation
+        run: python -m unittest discover -s suite/tests -p test_ro_data_images.py
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Prepare or reuse versioned public OSM data
+        run: |
+          python suite/scripts/ro_data_images.py prepare --root ro --kind ${{ matrix.kind }} --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/${{ matrix.kind }}.json"
+      - name: Publish immutable digest manifest (metadata only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro-data-${{ matrix.kind }}
+          path: ${{ runner.temp }}/ro-data/${{ matrix.kind }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  serviceops-ro-sdk03:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/167-ro-base-address'
+    needs: [serviceops-ro-data]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout independent suite
         uses: actions/checkout@v4
@@ -390,7 +449,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-ro
-          ref: 85b87facadbf288911f306ab30046ed52c132a18
+          ref: 8787a686f3714224d82a6875adfb4c2fb96d571c
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: ro
           persist-credentials: false
@@ -421,54 +480,24 @@ jobs:
       - name: RO depot resolver regression in actual Worker image
         run: |
           python suite/scripts/safe_stage.py --timeout 180 ro-depot-worker-regression -- docker run --rm --user 0 -v "$PWD/ro/tests/test_depot_address.py:/tmp/test_depot_address.py:ro" -v "$PWD/ro/tests/test_poland_coverage.py:/tmp/test_poland_coverage.py:ro" -v "$PWD/ro/src/qdip_route_optimizer/geocoder:/app/qdip_route_optimizer/geocoder:ro" qdip-ro-worker-e2e sh -c 'python -m pip install --no-cache-dir pytest && python -m pytest -q /tmp/test_depot_address.py /tmp/test_poland_coverage.py'
-      - name: Build real Warsaw road graph
-        run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.warsaw -t qdip-ro-osrm-e2e ro
-      - name: Build real Krakow road graph
-        run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.krakow -t qdip-ro-osrm-krakow-e2e ro
-      - name: Diagnose national source HTTP status from runner and actual build base
+      - name: Login to registry for immutable prepared data
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Download qualified data digest manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ro-data-*
+          path: ${{ runner.temp }}/ro-data
+          merge-multiple: true
+      - name: Assemble actual runtime images from prepared OSM data
         run: |
-          url=https://download.geofabrik.de/europe/poland-latest.osm.pbf
-          set +e
-          status=$(curl -fsSLI --connect-timeout 15 --max-time 45 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)
-          rc=$?
-          set -e
-          printf 'QDIP_OSM_HOST_CURL=%s HTTP=%s\n' "$rc" "$status"
-          docker run --rm --entrypoint sh ghcr.io/project-osrm/osrm-backend:26.10-debian -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y --no-install-recommends curl ca-certificates >/dev/null 2>&1 || { echo QDIP_OSM_CONTAINER_SETUP_FAILED; exit 0; }; rc=0; status=$(curl -fsSLI --connect-timeout 15 --max-time 45 -o /dev/null -w "%{http_code}" "$1" 2>/dev/null) || rc=$?; printf "QDIP_OSM_CONTAINER_CURL=%s HTTP=%s\\n" "$rc" "$status"' sh "$url"
-      - name: Build full national Poland graph (not a city fixture)
+          for kind in warsaw krakow poland geocoder; do
+            python suite/scripts/ro_data_images.py build-runtime --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
+          done
+      - name: Verify actual packaged national index readiness
         run: |
-          docker builder prune -af
-          python suite/scripts/safe_stage.py --timeout 5400 ro-national-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.poland -t qdip-ro-osrm-poland-e2e ro
+          python suite/scripts/safe_stage.py --timeout 120 ro-prepared-index-ready -- docker run --rm --entrypoint python qdip-ro-geocoder-qualified -c 'import asyncio, os, secrets; os.environ["ROUTE_GEOCODER_TOKEN"] = secrets.token_hex(32); from qdip_route_optimizer.geocoder.api import ready; assert asyncio.run(ready()) == {"status": "ready"}'
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
         run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend
 
-  serviceops-ro-national-geocoder:
-    if: >-
-      github.event.repository.private == false &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/167-ro-base-address'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout independent suite
-        uses: actions/checkout@v4
-        with:
-          path: suite
-          persist-credentials: false
-      - name: Checkout pinned RO
-        uses: actions/checkout@v4
-        with:
-          repository: qdip-ai/qdip-ro
-          ref: 85b87facadbf288911f306ab30046ed52c132a18
-          token: ${{ secrets.QDIP_READ_TOKEN }}
-          path: ro
-          persist-credentials: false
-      - name: Record immutable RO revision
-        run: git -C ro rev-parse HEAD
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build and qualify actual private OSM address index
-        run: python suite/scripts/safe_stage.py --timeout 5400 ro-national-geocoder -- docker build --progress=plain -f ro/examples/route-optimizer/private-geocoder/Dockerfile -t qdip-ro-geocoder-qualified ro
