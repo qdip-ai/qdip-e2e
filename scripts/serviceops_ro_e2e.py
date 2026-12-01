@@ -2,8 +2,8 @@
 
 Uses only invented tenants, synthetic identity-provider JWKS, public fixture
 coordinates, and a disposable Docker network on the existing E2E runner.
-The current SO caller is coordinate-only; field-service.v1 is independently
-exercised through the same actual edge and ingress. No production credentials.
+Both coordinate and field-service.v1 proposals exercise the actual SO caller
+through the same TLS edge and ingress, with Warsaw and Krakow road graphs. No production credentials.
 """
 from __future__ import annotations
 
@@ -41,9 +41,11 @@ PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
-              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test")
+              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
 STOP = {"latitude": 52.2301, "longitude": 21.0124}
+KRAKOW_DEPOT = {"latitude": 50.0647, "longitude": 19.9450}
+KRAKOW_STOP = {"latitude": 50.0657, "longitude": 19.9460}
 
 
 def docker(*args: str) -> None:
@@ -139,12 +141,12 @@ def seed_so(path: Path) -> None:
             order = core.create_order(owner, f"client-{name}", workflow, "Synthetic order",
                                       order_id=f"order-{name}", key=f"order-{name}")
             core.update_order(owner, order.id, order.revision, subject=order.subject,
-                              context=dict(STOP), scheduled_at=None, due_at=None,
+                              context=dict(STOP if name == "a" else KRAKOW_STOP), scheduled_at=None, due_at=None,
                               key=f"coordinates-{name}")
             fixed = core.create_order(owner, f"client-{name}", workflow, "Synthetic fixed job",
                                       order_id=f"fixed-{name}", key=f"fixed-{name}")
             fixed = core.update_order(owner, fixed.id, fixed.revision, subject=fixed.subject,
-                                      context=dict(STOP), scheduled_at="2026-12-01T11:00:00+01:00",
+                                      context=dict(STOP if name == "a" else KRAKOW_STOP), scheduled_at="2026-12-01T11:00:00+01:00",
                                       due_at="2026-12-01T12:00:00+01:00", key=f"fixed-time-{name}")
             core.confirm_order(owner, fixed.id, fixed.revision, key=f"fixed-confirm-{name}")
             plans.start_trial(core, company, "fixture", "business")
@@ -275,12 +277,16 @@ def scenario(ro: Path, temp: Path) -> None:
     print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
     start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+    start(CONTAINERS[6], "ro-osrm-krakow", "qdip-ro-osrm-krakow-e2e", env={
+        "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     start(CONTAINERS[2], "ro-worker", "qdip-ro-worker-e2e", env={
         "QDIP_RO_PRIVATE_HMAC_SECRET": signing,
         "QDIP_ROUTE_OSRM_WARSAW": "http://ro-osrm:5000",
+        "QDIP_ROUTE_OSRM_KRAKOW": "http://ro-osrm-krakow:5000",
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/ready")
     wait_container_http(CONTAINERS[2], "http://ro-osrm:5000/nearest/v1/driving/21.0122,52.2297")
+    wait_container_http(CONTAINERS[2], "http://ro-osrm-krakow:5000/nearest/v1/driving/19.9450,50.0647")
     print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
         "API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
@@ -336,7 +342,8 @@ def scenario(ro: Path, temp: Path) -> None:
             orgs = []
             for name in ("a", "b"):
                 print("SO_RO_PHASE=CONNECT", flush=True)
-                response = so.post(connect, headers=headers(name), json=options)
+                tenant_options = options if name == "a" else {"options": {"city": "krakow", "depot": KRAKOW_DEPOT}}
+                response = so.post(connect, headers=headers(name), json=tenant_options)
                 assert response.status_code == 204
                 managed = managed_key(name)
                 keys[name] = managed["key"]
@@ -346,7 +353,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 assert record["allowed_capabilities"] == [COORD] and record["scopes"] == ["plugins:execute"]
                 assert record["org_id"] not in (ORG_A, ORG_B)
                 orgs.append(record["org_id"])
-                assert so.post(connect, headers=headers(name), json=options).status_code == 204
+                assert so.post(connect, headers=headers(name), json=tenant_options).status_code == 204
                 assert managed_key(name)["key_id"] == managed["key_id"]
                 assert db.org_api_keys.count_documents({"serviceops_company_id": f"tenant-{name}"}) == 1
                 assert "connected" in so.get(SO + "/api/v1/modules", headers=headers(name)).text
@@ -361,6 +368,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 assert value["status"] == "ok" and value["advisory"] is True
                 assert value["aliases"] == {"o0": f"order-{name}"}
                 assert_result(value["result"])
+                assert value["result"]["city"] == ("warsaw" if name == "a" else "krakow")
                 assert keys[name] not in so.get(SO + "/api/v1/modules", headers=headers(name)).text
             assert len(set(orgs)) == 2
             assert db.organizations.count_documents({"serviceops_company_id": {"$exists": True}}) == 2
@@ -382,6 +390,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 assert value["result"]["status"] == "FEASIBLE"
                 assert value["result"]["distance_basis"] == "OSRM_DRIVING_STREET_NETWORK"
                 assert value["result"]["field_schedule_version"] == "field-service.v1"
+                assert value["result"]["city"] == ("warsaw" if name == "a" else "krakow")
                 assert set(value["aliases"].values()) == {f"order-{name}", f"fixed-{name}"}
                 assert set(value["worker_aliases"].values()) == {f"worker-{name}"}
                 route, = value["result"]["routes"]
@@ -395,6 +404,7 @@ def scenario(ro: Path, temp: Path) -> None:
                 invalid = {**body, "schedule": {**body["schedule"], "windows": []}}
                 assert so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=invalid).status_code == 422
             print("SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS", flush=True)
+            print("SO_RO_KRAKOW_FIELD_ADAPTER=PASS", flush=True)
 
             print("SO_RO_PHASE=DENIALS", flush=True)
             foreign = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
