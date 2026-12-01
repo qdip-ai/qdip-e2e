@@ -1,6 +1,7 @@
 """Offline checks for qualified artifact reuse, invalidation and failure boundaries."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -96,11 +97,33 @@ class PreparedDataTests(unittest.TestCase):
         self.assertFalse(self.manifest.exists())
 
     def test_registry_auth_failure_is_not_cache_miss(self):
-        with patch.object(images.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "403 denied: not found")):
-            with self.assertRaises(images.DataError):
-                images.registry_digest("tag", missing_ok=True)
-        with patch.object(images.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "manifest unknown")):
-            self.assertIsNone(images.registry_digest("tag", missing_ok=True))
+        tag = images.data_tag(self.root, "geocoder", self.revision)
+        token = (200, b'{"token":"synthetic"}', "")
+        with patch.dict(images.os.environ, {"GITHUB_ACTOR": "fixture", "GHCR_TOKEN": "fixture"}):
+            with patch.object(images, "registry_request", return_value=(403, b"{}", "")):
+                with self.assertRaisesRegex(images.DataError, "REGISTRY_TOKEN_HTTP_403"):
+                    images.registry_digest(tag, missing_ok=True)
+            with patch.object(images, "registry_request", side_effect=[token, (403, b"{}", "")]):
+                with self.assertRaisesRegex(images.DataError, "REGISTRY_MANIFEST_HTTP_403"):
+                    images.registry_digest(tag, missing_ok=True)
+            missing = (404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}', "")
+            with patch.object(images, "registry_request", side_effect=[token, missing]):
+                self.assertIsNone(images.registry_digest(tag, missing_ok=True))
+            with patch.object(images, "registry_request", side_effect=[token, (404, b'{"errors":[{"code":"DENIED"}]}', "")]):
+                with self.assertRaisesRegex(images.DataError, "REGISTRY_MANIFEST_HTTP_404"):
+                    images.registry_digest(tag, missing_ok=True)
+
+    def test_registry_digest_verifies_actual_manifest_bytes(self):
+        tag = images.data_tag(self.root, "poland", self.revision)
+        body = b'{"schemaVersion":2}'
+        digest = "sha256:" + hashlib.sha256(body).hexdigest()
+        token = (200, b'{"token":"synthetic"}', "")
+        with patch.dict(images.os.environ, {"GITHUB_ACTOR": "fixture", "GHCR_TOKEN": "fixture"}):
+            with patch.object(images, "registry_request", side_effect=[token, (200, body, digest)]):
+                self.assertEqual(images.registry_digest(tag), digest)
+            with patch.object(images, "registry_request", side_effect=[token, (200, body, self.digest)]):
+                with self.assertRaisesRegex(images.DataError, "INVALID_REGISTRY_DIGEST"):
+                    images.registry_digest(tag)
 
     def test_runtime_requires_matching_digest_no_import_fallback(self):
         record = {"tag": images.data_tag(self.root, "poland", self.revision), "digest": self.digest}

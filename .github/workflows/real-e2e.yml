@@ -409,6 +409,8 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Prepare or reuse versioned public OSM data
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python suite/scripts/ro_data_images.py prepare --root ro --kind ${{ matrix.kind }} --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/${{ matrix.kind }}.json"
       - name: Publish immutable digest manifest (metadata only)
@@ -473,6 +475,8 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Resolve prepared immutable data only (never build missing data)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python -m unittest discover -s suite/tests -p test_ro_data_images.py
           for kind in warsaw krakow poland geocoder; do
