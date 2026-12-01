@@ -428,6 +428,6 @@ jobs:
       - name: Build full national Poland graph (not a city fixture)
         run: |
           docker builder prune -af
-          python suite/scripts/safe_stage.py --timeout 2400 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.poland -t qdip-ro-osrm-poland-e2e ro
+          python suite/scripts/safe_stage.py --timeout 1800 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.poland -t qdip-ro-osrm-poland-e2e ro
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
         run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend

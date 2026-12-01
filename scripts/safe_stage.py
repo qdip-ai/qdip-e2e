@@ -126,6 +126,26 @@ def main() -> int:
     # Separate sanitized phase ledger for final TEST_FAIL vs INFRA_FAIL status.
     with (Path(temp) / "qdip-stage-results.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps({"stage": args.stage, "status": status}) + chr(10))
+    if args.stage in {"ro-ingress-image", "ro-road-graph", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
+        # Fixed diagnostic categories only. No private code, paths, raw logs or secrets.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        categories = (
+            (r"sha256sum: WARNING|\.whl: FAILED|checksum mismatch", "ARTIFACT_DIGEST"),
+            (r"InvalidWheel|invalid wheel|BadZipFile", "ARTIFACT_FORMAT"),
+            (r"ERROR: Cannot install|ResolutionImpossible|No matching distribution", "DEPENDENCIES"),
+            (r"Found [1-9][0-9]* errors?\.", "LINT"),
+            (r"FAILED .*::test_ready_probes_real_worker_and_auth_store_without_exposing_inputs", "GRAPH_READINESS_TEST"),
+            (r"FAILED .*::test_new_wheel_and_legacy_serialization", "SDK_VERSION_TEST"),
+            (r"FAILED .*::test_depot_resolution_requires_address_scope_and_preserves_tenant", "DEPOT_AUTH_TEST"),
+            (r"FAILED .*::test_country_lookup|FAILED .*::test_national_depot_beyond_warsaw_radius", "NATIONAL_LOOKUP_TEST"),
+            (r"FAILED .*::test_", "PYTEST_ASSERTION"),
+            (r"ERROR collecting|ImportError|ModuleNotFoundError", "IMPORT"),
+            (r"no space left on device", "DISK"),
+            (r"exit code: 137|Killed|Cannot allocate memory|bad_alloc", "MEMORY"),
+            (r"curl: \([0-9]+\)", "DATA_DOWNLOAD"),
+        )
+        observed = [code for pattern, code in categories if re.search(pattern, source, re.I)]
+        print("QDIP_RO_FAILURE_CATEGORY=" + (",".join(observed) if observed else "UNKNOWN"))
     if args.stage == "core-quality" and status != "PASS" and path.exists():
         # Core's canonical quality entrypoint prints only the selected command
         # before running it. Public evidence may name its fixed category, never
