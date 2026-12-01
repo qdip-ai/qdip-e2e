@@ -39,6 +39,8 @@ on:
           - rr-plugin-v1
           - rr-oidc-session-v1
           - serviceops-customer-mcp
+          - ro-data-preparation
+          - serviceops-ro-sdk03
         default: rr-oidc-session-v1
       serviceops_ref:
         description: "ServiceOps immutable source SHA (MCP customer mode)"
@@ -64,7 +66,7 @@ concurrency:
 
 jobs:
   integration:
-    if: github.event.repository.private == false && github.event_name != 'pull_request' && inputs.rr_contract_mode != 'serviceops-customer-mcp'
+    if: github.event.repository.private == false && github.event_name != 'pull_request' && inputs.rr_contract_mode != 'serviceops-customer-mcp' && inputs.rr_contract_mode != 'ro-data-preparation' && inputs.rr_contract_mode != 'serviceops-ro-sdk03'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -359,12 +361,12 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
 
 
-  serviceops-ro-data:
+  serviceops-ro-data-preparation:
     if: >-
       github.event.repository.private == false &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/167-ro-base-address'
+      github.event_name == 'workflow_dispatch' &&
+      inputs.rr_contract_mode == 'ro-data-preparation' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/167-ro-base-address')
     runs-on: ubuntu-24.04
     timeout-minutes: 130
     permissions:
@@ -414,10 +416,11 @@ jobs:
   serviceops-ro-sdk03:
     if: >-
       github.event.repository.private == false &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/167-ro-base-address'
-    needs: [serviceops-ro-data]
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'test/167-ro-base-address') ||
+       (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-ro-sdk03' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/167-ro-base-address')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -484,12 +487,12 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Download qualified data digest manifests
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ro-data-*
-          path: ${{ runner.temp }}/ro-data
-          merge-multiple: true
+      - name: Resolve prepared immutable data only (never build missing data)
+        run: |
+          python -m unittest discover -s suite/tests -p test_ro_data_images.py
+          for kind in warsaw krakow poland geocoder; do
+            python suite/scripts/ro_data_images.py resolve --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
+          done
       - name: Assemble actual runtime images from prepared OSM data
         run: |
           for kind in warsaw krakow poland geocoder; do

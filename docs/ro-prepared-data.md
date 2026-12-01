@@ -1,20 +1,21 @@
 # RO prepared OSM data
 
-The existing RO integration job now depends on a separate four-way data preparation lane.
-Each immutable GHCR tag includes the explicit workflow RO_DATASET_REVISION and the
-applicable data recipe content hash (linux/amd64). Reruns and unrelated Core/ServiceOps
-changes reuse that artifact. Bump the dataset revision deliberately to refresh source
-OSM data. This workflow never overwrites an existing tag.
+Data preparation and normal E2E are independent. In the existing QDIP independent
+real E2E workflow, select workflow_dispatch mode ro-data-preparation for an
+intentional dataset refresh or changed preparation recipe. The preparation lane
+publishes public OSM-derived data-only scratch images, never application runtime
+images, private code, secrets or customer data. It serializes writers by data kind
+and reuses an existing immutable version instead of overwriting it.
 
-Only scratch targets containing public OSM-derived graph or SQLite files and source
-checksums are published to ghcr.io/qdip-ai/qdip-e2e-ro-data. OSM data is © OpenStreetMap
-contributors (ODbL), extracts from BBBike and Geofabrik. No private code, runtime images,
-tokens or customer data are published. The national index must pass its existing
-real self-lookup gate before publication. Test jobs consume exact registry digests from
-this run, assemble the existing runtime images, check actual index readiness, and run
-the original tenant/route/field-schedule E2E against real road graphs. Registry failures,
-missing manifests or mismatched recipes fail closed.
+Ordinary RO pull-request runs (or manual serviceops-ro-sdk03 mode) resolve exact
+registry digests using read-only packages permission. A missing version fails
+immediately with DATA_NOT_PREPARED. The test job cannot trigger any OSM import,
+and it does not wait on a long preparation job. Existing national E2E acceptance
+is not weakened. It still uses actual road graphs, actual index readiness,
+and all original tenant/route/field-schedule assertions.
 
-The initial warm-up is expensive; subsequent data hits do not download OSM or rebuild
-graphs/index. GitHub Packages permissions must permit this trusted same-repository
-workflow to create and pull its package. No production deployment is changed.
+Each tag includes RO_DATASET_REVISION and the data recipe content hash
+(linux/amd64). Bump the dataset revision deliberately to refresh source OSM
+data. OSM data © OpenStreetMap contributors (ODbL), extracts from BBBike and
+Geofabrik. The first preparation may take a long time. Never interpret a missing
+data artifact as a product test pass. No production deployment is changed.

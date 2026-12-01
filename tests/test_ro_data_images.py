@@ -43,6 +43,26 @@ class PreparedDataTests(unittest.TestCase):
         (self.root / "src/qdip_route_optimizer/geocoder/ingest.py").write_text("new importer")
         self.assertNotEqual(before, images.data_tag(self.root, "geocoder", self.revision))
 
+    def test_normal_ci_missing_data_fails_without_build_or_push(self):
+        with patch.object(images, "registry_digest", return_value=None), \
+                patch.object(images, "run_stage") as build, \
+                patch.object(images.subprocess, "run") as docker:
+            with self.assertRaisesRegex(images.DataError, "DATA_NOT_PREPARED"):
+                images.resolve(self.root, "poland", self.revision, self.manifest)
+        build.assert_not_called()
+        docker.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+
+    def test_normal_ci_resolves_existing_data_read_only(self):
+        with patch.object(images, "registry_digest", return_value=self.digest), \
+                patch.object(images, "run_stage") as build, \
+                patch.object(images.subprocess, "run") as docker:
+            images.resolve(self.root, "poland", self.revision, self.manifest)
+        build.assert_not_called()
+        docker.assert_not_called()
+        self.assertEqual(images.prepared_ref(self.root, "poland", self.revision, self.manifest),
+                         f"{images.REGISTRY}@{self.digest}")
+
     def test_existing_artifact_never_rebuilds_or_pushes(self):
         with patch.object(images, "registry_digest", return_value=self.digest), \
                 patch.object(images, "run_stage") as build, \

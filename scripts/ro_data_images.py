@@ -105,6 +105,18 @@ def prepare(root: Path, kind: str, revision: str, manifest: Path) -> None:
     print(f"RO_DATA_DIGEST_{kind.upper()}={digest}", flush=True)
 
 
+def resolve(root: Path, kind: str, revision: str, manifest: Path) -> None:
+    """Normal CI is read-only. Missing data must never trigger a cold build."""
+    tag = data_tag(root, kind, revision)
+    digest = registry_digest(tag, missing_ok=True)
+    if digest is None:
+        raise DataError("DATA_NOT_PREPARED")
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"tag": tag, "digest": digest}, sort_keys=True) + "\n")
+    print(f"RO_DATA_REUSE={kind}", flush=True)
+    print(f"RO_DATA_DIGEST_{kind.upper()}={digest}", flush=True)
+
+
 def prepared_ref(root: Path, kind: str, revision: str, manifest: Path) -> str:
     record = json.loads(manifest.read_text())
     if not isinstance(record, dict) or set(record) != {"tag", "digest"}:
@@ -131,14 +143,14 @@ def build_runtime(root: Path, kind: str, revision: str, manifest: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "build-runtime"))
+    parser.add_argument("action", choices=("prepare", "resolve", "build-runtime"))
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--kind", required=True, choices=DOCKERFILES)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--manifest", required=True, type=Path)
     args = parser.parse_args()
     try:
-        operation = prepare if args.action == "prepare" else build_runtime
+        operation = {"prepare": prepare, "resolve": resolve, "build-runtime": build_runtime}[args.action]
         operation(args.root.resolve(), args.kind, args.revision, args.manifest)
     except DataError as exc:
         print(f"RO_DATA_ERROR={exc}", flush=True)
