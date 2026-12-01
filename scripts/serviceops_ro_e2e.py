@@ -127,17 +127,26 @@ def seed_so(path: Path) -> None:
             core.add_member(owner, f"operator-{name}", "operator")
             link_identity(core, issuer=ISSUER, subject=f"operator-subject-{name}",
                           organization_id=company, membership_id=f"operator-{name}")
+            core.add_member(owner, f"worker-{name}", "worker", ["field"])
+            core.save_member_profile(owner, f"worker-{name}", display_name="Synthetic worker",
+                                     skills=["field"], availability={"days": [1]})
             core.create_customer(owner, f"client-{name}", "Synthetic customer")
             workflow = core.publish_workflow(owner, f"workflow-{name}", 1, {
                 "name": "Synthetic workflow", "customer_acceptance": False,
                 "stages": [{"id": "stage", "name": "Stage"}],
-                "tasks": [{"id": "task", "stage_id": "stage", "name": "Task", "skills": []}],
+                "tasks": [{"id": "task", "stage_id": "stage", "name": "Task", "skills": ["field"], "planned_minutes": 60}],
             })
             order = core.create_order(owner, f"client-{name}", workflow, "Synthetic order",
                                       order_id=f"order-{name}", key=f"order-{name}")
             core.update_order(owner, order.id, order.revision, subject=order.subject,
                               context=dict(STOP), scheduled_at=None, due_at=None,
                               key=f"coordinates-{name}")
+            fixed = core.create_order(owner, f"client-{name}", workflow, "Synthetic fixed job",
+                                      order_id=f"fixed-{name}", key=f"fixed-{name}")
+            fixed = core.update_order(owner, fixed.id, fixed.revision, subject=fixed.subject,
+                                      context=dict(STOP), scheduled_at="2026-12-01T11:00:00+01:00",
+                                      due_at="2026-12-01T12:00:00+01:00", key=f"fixed-time-{name}")
+            core.confirm_order(owner, fixed.id, fixed.revision, key=f"fixed-confirm-{name}")
             plans.start_trial(core, company, "fixture", "business")
     finally:
         core.close()
@@ -357,6 +366,35 @@ def scenario(ro: Path, temp: Path) -> None:
             assert db.organizations.count_documents({"serviceops_company_id": {"$exists": True}}) == 2
             print("SO_RO_MANAGED_PROVISIONING=PASS", flush=True)
             print("SO_RO_REAL_COORDINATE_CHAIN=PASS", flush=True)
+
+            print("SO_RO_PHASE=SO_FIELD_ADAPTER", flush=True)
+            for name in ("a", "b"):
+                body = {"order_ids": [f"order-{name}"], "driver_count": 1,
+                        "schedule": {"day": "2026-12-01",
+                                     "crews": [{"worker_id": f"worker-{name}", "shift_start_minute": 480,
+                                                "shift_end_minute": 900}],
+                                     "windows": [{"order_id": f"order-{name}", "window_start_minute": 540,
+                                                  "window_end_minute": 630}]}}
+                proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=body)
+                assert proposal.status_code == 200
+                value = proposal.json()
+                assert value["status"] == "ok" and value["advisory"] is True
+                assert value["result"]["status"] == "FEASIBLE"
+                assert value["result"]["distance_basis"] == "OSRM_DRIVING_STREET_NETWORK"
+                assert value["result"]["field_schedule_version"] == "field-service.v1"
+                assert set(value["aliases"].values()) == {f"order-{name}", f"fixed-{name}"}
+                assert set(value["worker_aliases"].values()) == {f"worker-{name}"}
+                route, = value["result"]["routes"]
+                assert value["worker_aliases"][route["driver_id"]] == f"worker-{name}"
+                fixed = next(s for s in route["stops"] if value["aliases"][s["id"]] == f"fixed-{name}")
+                assert fixed["arrival_minute"] == 660 and fixed["service_end_minute"] == 720
+                assert route["return_minute"] <= 900
+                assert value["result"]["unassigned_stop_ids"] == []
+                assert set(value["result"]["travel_matrix"]["stop_ids"]) == {"DEPOT", *value["aliases"]}
+                assert so.get(SO + f"/api/v1/orders/order-{name}", headers=headers(name)).json()["state"] == "draft"
+                invalid = {**body, "schedule": {**body["schedule"], "windows": []}}
+                assert so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=invalid).status_code == 422
+            print("SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS", flush=True)
 
             print("SO_RO_PHASE=DENIALS", flush=True)
             foreign = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
