@@ -23,7 +23,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "serviceops-ro-startup", "ro-provisioner-image", "serviceops-ro-regression", "serviceops-ro-field-regression",
+    "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
 
 def main() -> int:
@@ -232,6 +232,21 @@ def main() -> int:
         else:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
+    if args.stage in {"ro-provisioner-bootstrap", "serviceops-ro-e2e"} and path.exists():
+        source = path.read_text(encoding="utf-8", errors="replace")
+        phases = re.findall(r"^SO_RO_BOOTSTRAP_PHASE=(ORG|LEASE_ACQUIRE|LEASE_ASSERT|LEASE_RELEASE|LIST|ISSUE|AUTH_PROBE|REVOKE)$", source, re.MULTILINE)
+        codes = re.findall(r"^SO_RO_BOOTSTRAP_HTTP=([1-5][0-9]{2}|UNKNOWN)$", source, re.MULTILINE)
+        errors = re.findall(r"^SO_RO_BOOTSTRAP_ERROR=(POLICY_ATTESTATION|LEASE_ATTESTATION|ISSUE_RESPONSE|AUTH_RESPONSE|AMBIGUOUS|SEALED_METADATA|SEALED_DELIVERY|HTTP_OPERATION|OTHER)$", source, re.MULTILINE)
+        print("SO_RO_BOOTSTRAP_PHASES=" + ",".join(phases[-18:]))
+        if codes:
+            print("SO_RO_BOOTSTRAP_HTTP_CODES=" + ",".join(codes[-4:]))
+        if errors:
+            print("SO_RO_BOOTSTRAP_ERROR=" + errors[-1])
+        if args.stage == "ro-provisioner-bootstrap":
+            if status == "PASS" and source.count("SO_RO_OPERATOR_BOOTSTRAP=PASS") == 1:
+                print("SO_RO_OPERATOR_BOOTSTRAP=PASS")
+            else:
+                status = "FAIL"
     if args.stage in {"serviceops-ro-startup", "serviceops-ro-e2e"} and path.exists():
         # Fixed labels and public test line only; never output private logs.
         source = path.read_text(encoding="utf-8", errors="replace")
@@ -250,7 +265,7 @@ def main() -> int:
             print("SO_RO_CHILD_EXIT=" + exits[-1])
         if status != "PASS":
             lines = re.findall(r"^SO_RO_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
-            classes = re.findall(r"^SO_RO_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|AttributeError|CoreError|HTTPException|ConnectError|ReadTimeout|OperationFailure)$", source, re.MULTILINE)
+            classes = re.findall(r"^SO_RO_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|AttributeError|CoreError|HTTPException|ConnectError|ReadTimeout|OperationFailure|ProvisioningError)$", source, re.MULTILINE)
             print("SO_RO_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
             print("SO_RO_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
         elif args.stage == "serviceops-ro-startup":
@@ -259,7 +274,7 @@ def main() -> int:
             else:
                 print("SO_RO_STARTUP=PASS")
         else:
-            markers = ("SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
+            markers = ("SO_RO_OPERATOR_BOOTSTRAP=PASS", "SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
                        "SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
                        "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS",
                        "SO_RO_KRAKOW_FIELD_ADAPTER=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",

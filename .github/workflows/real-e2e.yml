@@ -359,7 +359,7 @@ jobs:
       github.event.repository.private == false &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/163-so-ro-auto-connect'
+      github.head_ref == 'test/165-ro-provisioner-bootstrap'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -374,7 +374,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: f8f2fb2d05bb02e8f910392be972539b76f6ff9f
+          ref: 621fc90bed89c567ebb9e1e610558a859b67c262
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
@@ -382,7 +382,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: e18cbe5f764b76a16cec9384d485367bf3c6c40b
+          ref: 1538a118189041dd93e6bea9a72c53c8b7b9f096
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -410,6 +410,8 @@ jobs:
         run: python suite/scripts/safe_stage.py --timeout 90 serviceops-ro-startup -- python suite/scripts/serviceops_ro_e2e.py --check-so-startup
       - name: Build actual Core provisioning API
         run: python suite/scripts/safe_stage.py --timeout 900 ro-provisioner-image -- docker build -f backend/Dockerfile -t qdip-ro-provisioner-e2e backend
+      - name: Verify actual operator bootstrap before building routing images
+        run: python suite/scripts/safe_stage.py --timeout 120 ro-provisioner-bootstrap -- python suite/scripts/serviceops_ro_e2e.py ro backend --check-operator-bootstrap
       - name: Build exact private ingress image
         run: python suite/scripts/safe_stage.py --timeout 900 ro-ingress-image -- docker build -f backend/services/route_optimizer_worker/Dockerfile.sdk03-ingress -t qdip-ro-ingress-e2e backend
       - name: Build actual RO Worker and existing TLS edge image
@@ -421,4 +423,4 @@ jobs:
       - name: Build real Krakow road graph
         run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.krakow -t qdip-ro-osrm-krakow-e2e ro
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
-        run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro
+        run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend
