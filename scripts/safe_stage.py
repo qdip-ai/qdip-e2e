@@ -235,7 +235,7 @@ def main() -> int:
     if args.stage in {"serviceops-ro-startup", "serviceops-ro-e2e"} and path.exists():
         # Fixed labels and public test line only; never output private logs.
         source = path.read_text(encoding="utf-8", errors="replace")
-        phases = re.findall(r"^SO_RO_PHASE=(NETWORK|MONGO_SEEDED|ROAD_READY|INGRESS_LIVE|SEED_SO|SO_SEEDED|HTTP_READY|CONNECT|PROBE|PROPOSAL|DENIALS|FIELD_SCHEDULE|REVOCATION|OUTAGE)$", source, re.MULTILINE)
+        phases = re.findall(r"^SO_RO_PHASE=(NETWORK|MONGO_SEEDED|ROAD_READY|INGRESS_LIVE|SEED_SO|SO_SEEDED|HTTP_READY|CONNECT|PROBE|PROPOSAL|SO_FIELD_ADAPTER|DENIALS|FIELD_SCHEDULE|REVOCATION|OUTAGE)$", source, re.MULTILINE)
         print("SO_RO_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
         child = re.findall(r"^SO_RO_CHILD_PHASE=(APP_IMPORT|JWT_FIXTURE|UVICORN|UVICORN_RETURNED)$", source, re.MULTILINE)
         errors = re.findall(r"^SO_RO_CHILD_ERROR_CLASS=(ModuleNotFoundError|ImportError|FileNotFoundError|OSError|RuntimeError|SystemExit|ValueError|TypeError|NameError|AttributeError|AssertionError|ValidationError|KeyError|PermissionError|SyntaxError)$", source, re.MULTILINE)
@@ -261,7 +261,8 @@ def main() -> int:
         else:
             markers = ("SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
                        "SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
-                       "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
+                       "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS",
+                       "SO_RO_KRAKOW_FIELD_ADAPTER=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
                        "SO_RO_E2E_RESULT=PASS")
             if any(source.count(marker) != 1 for marker in markers):
                 status = "FAIL"
