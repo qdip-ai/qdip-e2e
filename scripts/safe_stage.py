@@ -35,6 +35,8 @@ _OSM_PROGRESS = re.compile(
     r"QDIP_OSM_TRANSFER=(?:warsaw|berlin|kyiv|krakow|poland)"
     r" attempt=[0-9]{1,2} bytes=[0-9]{1,12} curl=[0-9]{1,3} http=[0-9]{3}|"
     r"QDIP_OSM_VERIFIED=(?:warsaw|berlin|kyiv|krakow|poland) bytes=[0-9]{1,12}|"
+    r"QDIP_OSM_CHECKSUM_ATTEMPT=(?:warsaw|berlin|kyiv|krakow|poland)"
+    r" attempt=[0-9]{1,2} curl=[0-9]{1,3} http=[0-9]{3}|"
     r"QDIP_OSM_CHECKSUM_ERROR=(?:warsaw|berlin|kyiv|krakow|poland) curl=[0-9]{1,3})$"
 )
 
