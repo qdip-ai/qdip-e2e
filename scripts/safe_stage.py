@@ -23,7 +23,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "serviceops-ro-startup", "ro-provisioner-image", "serviceops-ro-regression",
+    "serviceops-ro-startup", "ro-provisioner-image", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
 
 def main() -> int:
