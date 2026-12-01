@@ -374,7 +374,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: e7f381da9f3d851c0222561669fa530c5b2fecb7
+          ref: dcde9cebe6202ebc7ac01eca89b481858613433a
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
