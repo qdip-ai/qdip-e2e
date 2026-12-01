@@ -23,7 +23,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "serviceops-ro-regression", "serviceops-ro-field-regression",
+    "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
 
 def main() -> int:
@@ -274,7 +274,7 @@ def main() -> int:
             else:
                 print("SO_RO_STARTUP=PASS")
         else:
-            markers = ("SO_RO_OPERATOR_BOOTSTRAP=PASS", "SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
+            markers = ("SO_RO_OPERATOR_BOOTSTRAP=PASS", "SO_RO_DEPOT_ADDRESS=PASS", "SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
                        "SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
                        "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS",
                        "SO_RO_KRAKOW_FIELD_ADAPTER=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",

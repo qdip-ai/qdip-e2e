@@ -359,7 +359,7 @@ jobs:
       github.event.repository.private == false &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/165-ro-provisioner-bootstrap'
+      github.head_ref == 'test/167-ro-base-address'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -374,7 +374,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: 621fc90bed89c567ebb9e1e610558a859b67c262
+          ref: 3c51c94fbcb93a8a2d05cf425d672cf4dbd0815a
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
@@ -382,7 +382,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 1538a118189041dd93e6bea9a72c53c8b7b9f096
+          ref: d069f27e8ce4ddbeb579584f968e8133d4f9ddbf
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -390,7 +390,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-ro
-          ref: bce89f0e9e358bb30d34b326a405fa13ee147cdd
+          ref: f1348c587eac013ee054279e7645309502e6117d
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: ro
           persist-credentials: false
@@ -418,6 +418,9 @@ jobs:
         run: |
           python suite/scripts/safe_stage.py --timeout 600 ro-worker-image -- docker build -f ro/services/route_optimizer_worker/Dockerfile -t qdip-ro-worker-e2e ro
           python suite/scripts/safe_stage.py --timeout 300 ro-edge-image -- docker build -f ro/apps/demo/Dockerfile -t qdip-ro-edge-e2e ro
+      - name: RO depot resolver regression in actual Worker image
+        run: |
+          python suite/scripts/safe_stage.py --timeout 180 ro-depot-worker-regression -- docker run --rm --user 0 -v "$PWD/ro/tests/test_depot_address.py:/tmp/test_depot_address.py:ro" qdip-ro-worker-e2e sh -c 'python -m pip install --no-cache-dir pytest && python -m pytest -q /tmp/test_depot_address.py'
       - name: Build real Warsaw road graph
         run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.warsaw -t qdip-ro-osrm-e2e ro
       - name: Build real Krakow road graph
