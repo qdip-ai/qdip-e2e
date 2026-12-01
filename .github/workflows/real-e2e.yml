@@ -361,7 +361,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'test/167-ro-base-address'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -382,7 +382,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 5fa324019cbe0d9c40a1821ddebcc20f11d5720b
+          ref: aa67bc6983a14227182bf3ee639d81dfdf232421
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -428,6 +428,38 @@ jobs:
       - name: Build full national Poland graph (not a city fixture)
         run: |
           docker builder prune -af
-          python suite/scripts/safe_stage.py --timeout 1800 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.poland -t qdip-ro-osrm-poland-e2e ro
+          python suite/scripts/safe_stage.py --timeout 5400 ro-national-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.poland -t qdip-ro-osrm-poland-e2e ro
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
         run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend
+
+  serviceops-ro-national-geocoder:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/167-ro-base-address'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned RO
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: 85b87facadbf288911f306ab30046ed52c132a18
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: ro
+          persist-credentials: false
+      - name: Record immutable RO revision
+        run: git -C ro rev-parse HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and qualify actual private OSM address index
+        run: python suite/scripts/safe_stage.py --timeout 5400 ro-national-geocoder -- docker build --progress=plain -f ro/examples/route-optimizer/private-geocoder/Dockerfile -t qdip-ro-geocoder-qualified ro

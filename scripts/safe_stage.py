@@ -23,6 +23,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
+    "ro-national-graph", "ro-national-geocoder",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
 
@@ -37,7 +38,9 @@ def main() -> int:
     command = args.command
     if command[:1] == ["--"]:
         command = command[1:]
-    if not command or args.timeout < 1 or args.timeout > 1800:
+    # Country-scale offline imports need a larger bounded budget than city fixtures.
+    max_timeout = 5400 if args.stage in {"ro-national-graph", "ro-national-geocoder"} else 1800
+    if not command or args.timeout < 1 or args.timeout > max_timeout:
         return 2
     temp = os.environ.get("RUNNER_TEMP")
     if not temp or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -126,7 +129,8 @@ def main() -> int:
     # Separate sanitized phase ledger for final TEST_FAIL vs INFRA_FAIL status.
     with (Path(temp) / "qdip-stage-results.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps({"stage": args.stage, "status": status}) + chr(10))
-    if args.stage in {"ro-ingress-image", "ro-road-graph", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
+    if args.stage in {"ro-ingress-image", "ro-road-graph", "ro-national-graph",
+                      "ro-national-geocoder", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
         # Fixed diagnostic categories only. No private code, paths, raw logs or secrets.
         source = path.read_text(encoding="utf-8", errors="replace")
         categories = (
@@ -145,7 +149,19 @@ def main() -> int:
             (r"curl: \([0-9]+\)", "DATA_DOWNLOAD"),
         )
         observed = [code for pattern, code in categories if re.search(pattern, source, re.I)]
+        if status == "TIMEOUT":
+            observed.append("TIMEOUT")
         print("QDIP_RO_FAILURE_CATEGORY=" + (",".join(observed) if observed else "UNKNOWN"))
+    if args.stage == "ro-national-geocoder" and status == "PASS":
+        source = path.read_text(encoding="utf-8", errors="replace")
+        # Only aggregate counts from the real index qualification may leave the runner.
+        markers = re.findall(r"\{\x27marker\x27: \x27QDIP_POLAND_GEOCODER_INDEX_PASS\x27, \x27indexed_points\x27: ([0-9]{1,10}), \x27indexed_localities\x27: ([0-9]{1,8}), \x27self_lookup_sample\x27: ([0-9]{1,4}), \x27actual_customer_coverage_measured\x27: False\}", source)
+        if len(markers) != 1 or any(int(v) < limit for v, limit in zip(markers[0], (100000, 1000, 100))):
+            status = "FAIL"
+        else:
+            points, localities, sample = markers[0]
+            print("QDIP_POLAND_GEOCODER_INDEX_PASS")
+            print(f"QDIP_POLAND_GEOCODER_POINTS={points} LOCALITIES={localities} SAMPLE={sample}")
     if args.stage == "core-quality" and status != "PASS" and path.exists():
         # Core's canonical quality entrypoint prints only the selected command
         # before running it. Public evidence may name its fixed category, never
