@@ -425,6 +425,15 @@ jobs:
         run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.warsaw -t qdip-ro-osrm-e2e ro
       - name: Build real Krakow road graph
         run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.krakow -t qdip-ro-osrm-krakow-e2e ro
+      - name: Diagnose national source HTTP status from runner and actual build base
+        run: |
+          url=https://download.geofabrik.de/europe/poland-latest.osm.pbf
+          set +e
+          status=$(curl -fsSLI --connect-timeout 15 --max-time 45 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)
+          rc=$?
+          set -e
+          printf 'QDIP_OSM_HOST_CURL=%s HTTP=%s\n' "$rc" "$status"
+          docker run --rm --entrypoint sh ghcr.io/project-osrm/osrm-backend:26.10-debian -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y --no-install-recommends curl ca-certificates >/dev/null 2>&1 || { echo QDIP_OSM_CONTAINER_SETUP_FAILED; exit 0; }; rc=0; status=$(curl -fsSLI --connect-timeout 15 --max-time 45 -o /dev/null -w "%{http_code}" "$1" 2>/dev/null) || rc=$?; printf "QDIP_OSM_CONTAINER_CURL=%s HTTP=%s\\n" "$rc" "$status"' sh "$url"
       - name: Build full national Poland graph (not a city fixture)
         run: |
           docker builder prune -af

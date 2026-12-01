@@ -149,6 +149,13 @@ def main() -> int:
             (r"curl: \([0-9]+\)", "DATA_DOWNLOAD"),
         )
         observed = [code for pattern, code in categories if re.search(pattern, source, re.I)]
+        # Numeric curl evidence only; never output the URL, headers or raw logs.
+        curl_codes = re.findall(r"curl: \(([0-9]{1,3})\)", source)
+        http_codes = re.findall(r"requested URL returned error: ([1-5][0-9]{2})\b", source)
+        if curl_codes:
+            print("QDIP_RO_CURL_CODES=" + ",".join(sorted(set(curl_codes))))
+        if http_codes:
+            print("QDIP_RO_HTTP_CODES=" + ",".join(sorted(set(http_codes))))
         if status == "TIMEOUT":
             observed.append("TIMEOUT")
         print("QDIP_RO_FAILURE_CATEGORY=" + (",".join(observed) if observed else "UNKNOWN"))
