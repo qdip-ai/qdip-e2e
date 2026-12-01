@@ -23,7 +23,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "serviceops-ro-startup",
+    "serviceops-ro-startup", "ro-provisioner-image", "serviceops-ro-regression",
 }
 
 def main() -> int:
@@ -259,7 +259,8 @@ def main() -> int:
             else:
                 print("SO_RO_STARTUP=PASS")
         else:
-            markers = ("SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
+            markers = ("SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
+                       "SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
                        "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
                        "SO_RO_E2E_RESULT=PASS")
             if any(source.count(marker) != 1 for marker in markers):

@@ -11,6 +11,8 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import sqlite3
+import json
 import subprocess
 import sys
 import tempfile
@@ -33,10 +35,13 @@ COORD = "route-optimizer.customer-coordinate-vrp.v1"
 ADDRESS = "route-optimizer.customer-address-vrp.v1"
 EDGE = "https://127.0.0.1:18443"
 SO = "http://127.0.0.1:18444"
+CORE = "http://127.0.0.1:18445"
+PROVISION = "/api/v1/private-resource-access/applications/serviceops/ro-credential"
+PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
-              "qdip-ro-osrm-test", "qdip-ro-mongo-test")
+              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
 STOP = {"latitude": 52.2301, "longitude": 21.0124}
 
@@ -46,10 +51,10 @@ def docker(*args: str) -> None:
 
 
 def start(name: str, alias: str, image: str, options: list[str] | None = None,
-          env: dict[str, str] | None = None) -> None:
+          env: dict[str, str] | None = None, command: list[str] | None = None) -> None:
     flags = [value for key, val in (env or {}).items() for value in ("-e", key + "=" + val)]
     docker("run", "-d", "--name", name, "--network", NETWORK, "--network-alias", alias,
-           *(options or []), *flags, image)
+           *(options or []), *flags, image, *(command or []))
 
 
 def wait_container_http(name: str, url: str) -> None:
@@ -119,6 +124,9 @@ def seed_so(path: Path) -> None:
             owner = core.bootstrap(company, f"owner-{name}")
             link_identity(core, issuer=ISSUER, subject=f"subject-{name}",
                           organization_id=company, membership_id=f"owner-{name}")
+            core.add_member(owner, f"operator-{name}", "operator")
+            link_identity(core, issuer=ISSUER, subject=f"operator-subject-{name}",
+                          organization_id=company, membership_id=f"operator-{name}")
             core.create_customer(owner, f"client-{name}", "Synthetic customer")
             workflow = core.publish_workflow(owner, f"workflow-{name}", 1, {
                 "name": "Synthetic workflow", "customer_acceptance": False,
@@ -159,7 +167,7 @@ def create_identity_fixture(temp: Path):
     return cert, tls_key, jwt_public, signer
 
 
-def start_serviceops(temp: Path, cert: Path, jwt_public: Path):
+def start_serviceops(temp: Path, cert: Path, jwt_public: Path, provisioner=None, fernet_key=None):
     db_path = temp / "serviceops.sqlite"
     print("SO_RO_PHASE=SEED_SO", flush=True)
     seed_so(db_path)
@@ -167,8 +175,10 @@ def start_serviceops(temp: Path, cert: Path, jwt_public: Path):
     env = dict(os.environ, E2E_JWT_PUBLIC=str(jwt_public), SERVICEOPS_DB_PATH=str(db_path),
                SERVICEOPS_OIDC_ISSUER=ISSUER, SERVICEOPS_OIDC_AUDIENCE=PROJECT,
                SERVICEOPS_OIDC_CLIENT_ID="fixture-client", SERVICEOPS_RO_BASE_URL=EDGE,
-               SERVICEOPS_SECRET_KEY=Fernet.generate_key().decode(), SSL_CERT_FILE=str(cert),
+               SERVICEOPS_SECRET_KEY=fernet_key or Fernet.generate_key().decode(), SSL_CERT_FILE=str(cert),
                NO_PROXY="127.0.0.1,localhost")
+    if provisioner is not None:
+        env.update(SERVICEOPS_QDIP_GATEWAY_URL=CORE, SERVICEOPS_RO_PROVISIONER_KEY=provisioner)
     return subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve-so"], env=env)
 
 
@@ -208,7 +218,7 @@ def scenario(ro: Path, temp: Path) -> None:
     template = template.replace("listen [::]:${PORT};", "listen [::]:${PORT} ssl;")
     overlay = temp / "default.conf.template"
     overlay.write_text(template)
-    keys = {label: secrets.token_hex(32) for label in ("a", "b", "wrong", "platform")}
+    keys = {label: secrets.token_hex(32) for label in ("wrong", "platform", "provisioner", "assignment")}
     signing, attestation = secrets.token_hex(32), secrets.token_hex(32)
     print("SO_RO_PHASE=NETWORK", flush=True)
     docker("network", "create", NETWORK)
@@ -224,13 +234,35 @@ def scenario(ro: Path, temp: Path) -> None:
         raise RuntimeError("Mongo not ready")
     db = mongo.get_default_database()
     assert not db.list_collection_names()
-    db.organizations.insert_many([{"id": org, "status": "active"} for org in (ORG_A, ORG_B)])
-    for name, org, cap in (("a", ORG_A, COORD), ("b", ORG_B, COORD), ("wrong", ORG_B, ADDRESS)):
+    db.organizations.insert_many([
+        {"id": ORG_A, "status": "active", "identity_provider": "zitadel",
+         "zitadel_issuer": ISSUER, "zitadel_organization_id": "101"},
+        {"id": ORG_B, "status": "active"},
+    ])
+    db.sdk_application_owners.insert_one({
+        "organization_id": ORG_A, "plugin_id": "qdip-serviceops", "status": "active",
+        "zitadel_issuer": ISSUER, "zitadel_organization_id": "101",
+        "zitadel_application_id": "303", "zitadel_project_id": PROJECT,
+        "owner_subject": "404", "oidc_client_id": "fixture-client",
+    })
+    for name, org, plugin, cap, scopes in (
+        ("wrong", ORG_B, "route-optimizer", ADDRESS, ["plugins:execute"]),
+        ("provisioner", ORG_A, "qdip-serviceops", PROVISION_CAP, ["plugins:read"]),
+        ("assignment", ORG_A, "qdip-serviceops", "serviceops.assignment.propose", ["plugins:read", "plugins:execute"]),
+    ):
         db.org_api_keys.insert_one({
             "id": "fixture-" + name, "org_id": org, "key_hash": hashlib.sha256(
-                keys[name].encode()).hexdigest(), "revoked_at": None, "scopes": ["plugins:execute"],
-            "plugin_id": "route-optimizer", "allowed_capabilities": [cap],
+                keys[name].encode()).hexdigest(), "revoked_at": None, "scopes": scopes,
+            "plugin_id": plugin, "allowed_capabilities": [cap],
         })
+    # Actual deployed Core API router/middleware; no mock provisioning response.
+    start(CONTAINERS[5], "ro-provisioner", "qdip-ro-provisioner-e2e",
+          ["-p", "127.0.0.1:18445:8000"],
+          {"API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
+           "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"},
+          command=["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
+                   "--lifespan", "off", "--no-access-log"])
+    wait_container_http(CONTAINERS[5], "http://127.0.0.1:8000/health")
     print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
     start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
@@ -255,14 +287,26 @@ def scenario(ro: Path, temp: Path) -> None:
         "-v", str(cert) + ":/test-certs/cert.pem:ro",
         "-v", str(tls_key) + ":/test-certs/tls.key:ro",
     ], {"PORT": "8080", "RO_SDK03_PROXY_ENABLED": "true"})
-    process = start_serviceops(temp, cert, jwt_public)
+    fernet_key = Fernet.generate_key().decode()
+    process = start_serviceops(temp, cert, jwt_public, keys["provisioner"], fernet_key)
     try:
-        def headers(name):
+        def headers(name, *, operator=False, org=None):
             now = int(time.time())
-            claims = {"iss": ISSUER, "sub": f"subject-{name}", "aud": PROJECT,
+            subject = f"operator-subject-{name}" if operator else f"subject-{name}"
+            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT,
                       "iat": now, "exp": now+600}
             return {"Authorization": "Bearer " + jwt.encode(claims, signer, algorithm="RS256"),
-                    "X-Organization-ID": f"tenant-{name}"}
+                    "X-Organization-ID": org or f"tenant-{name}"}
+
+        def managed_key(name):
+            # Synthetic fixture secrets remain local to the ephemeral runner.
+            with sqlite3.connect(temp / "serviceops.sqlite") as conn:
+                ciphertext, = conn.execute(
+                    "SELECT credential FROM module_settings WHERE organization_id=? AND module='ro'",
+                    (f"tenant-{name}",)).fetchone()
+            raw = Fernet(fernet_key.encode()).decrypt(ciphertext.encode()).decode()
+            assert raw.startswith("ro-managed-v1:")
+            return json.loads(raw.split(":", 1)[1])
 
         with httpx.Client(verify=str(cert), trust_env=False, timeout=140,
                           follow_redirects=False) as edge, httpx.Client(
@@ -270,12 +314,33 @@ def scenario(ro: Path, temp: Path) -> None:
             wait_http(edge, EDGE + "/health")
             wait_http(so, SO + "/health", process)
             print("SO_RO_PHASE=HTTP_READY", flush=True)
+            options = {"options": {"city": "warsaw", "depot": DEPOT}}
+            connect = SO + "/api/v1/modules/ro/connect"
+            assert so.post(connect, headers=headers("a", operator=True), json=options).status_code == 403
+            assert so.post(connect, headers=headers("a", org="tenant-b"), json=options).status_code == 403
+            assert so.post(connect, headers=headers("a"), json={**options, "credential": "not-allowed-fixture"}).status_code == 422
+            for label in ("wrong", "platform", "assignment"):
+                response = so.post(CORE + PROVISION, headers={"X-API-Key": keys[label]},
+                                   json={"company_id": "tenant-a"})
+                assert response.status_code in (401, 403)
+            assert db.org_api_keys.count_documents({"serviceops_company_id": {"$exists": True}}) == 0
+            orgs = []
             for name in ("a", "b"):
                 print("SO_RO_PHASE=CONNECT", flush=True)
-                response = so.post(SO + "/api/v1/modules/ro/connect", headers=headers(name),
-                                   json={"credential": keys[name], "options": {
-                                       "city": "warsaw", "depot": DEPOT}})
+                response = so.post(connect, headers=headers(name), json=options)
                 assert response.status_code == 204
+                managed = managed_key(name)
+                keys[name] = managed["key"]
+                record = db.org_api_keys.find_one({"serviceops_company_id": f"tenant-{name}", "revoked_at": None})
+                assert record["id"] == managed["key_id"]
+                assert record["key_hash"] == hashlib.sha256(keys[name].encode()).hexdigest()
+                assert record["allowed_capabilities"] == [COORD] and record["scopes"] == ["plugins:execute"]
+                assert record["org_id"] not in (ORG_A, ORG_B)
+                orgs.append(record["org_id"])
+                assert so.post(connect, headers=headers(name), json=options).status_code == 204
+                assert managed_key(name)["key_id"] == managed["key_id"]
+                assert db.org_api_keys.count_documents({"serviceops_company_id": f"tenant-{name}"}) == 1
+                assert "connected" in so.get(SO + "/api/v1/modules", headers=headers(name)).text
                 print("SO_RO_PHASE=PROBE", flush=True)
                 probe = so.post(SO + "/api/v1/modules/ro/test", headers=headers(name))
                 assert probe.status_code == 200 and probe.json()["ok"] is True
@@ -288,6 +353,9 @@ def scenario(ro: Path, temp: Path) -> None:
                 assert value["aliases"] == {"o0": f"order-{name}"}
                 assert_result(value["result"])
                 assert keys[name] not in so.get(SO + "/api/v1/modules", headers=headers(name)).text
+            assert len(set(orgs)) == 2
+            assert db.organizations.count_documents({"serviceops_company_id": {"$exists": True}}) == 2
+            print("SO_RO_MANAGED_PROVISIONING=PASS", flush=True)
             print("SO_RO_REAL_COORDINATE_CHAIN=PASS", flush=True)
 
             print("SO_RO_PHASE=DENIALS", flush=True)
@@ -331,13 +399,25 @@ def scenario(ro: Path, temp: Path) -> None:
             print("RO_FIELD_SERVICE_REAL_GRAPH=PASS", flush=True)
 
             print("SO_RO_PHASE=REVOCATION", flush=True)
-            assert db.org_api_keys.update_one({"id": "fixture-a"},
+            assert db.org_api_keys.update_one({"id": managed_key("a")["key_id"]},
                                              {"$set": {"revoked_at": "fixture-revoked"}}).matched_count == 1
             denied = edge.post(target, json={}, headers={"X-API-Key": keys["a"]})
             assert denied.status_code == 403
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),
                                json={"order_ids": ["order-a"], "driver_count": 1})
             assert proposal.status_code == 200 and proposal.json()["status"] == "unavailable"
+            # Explicit owner reconnect after a remote revoke rotates the slot.
+            assert so.post(connect, headers=headers("a"), json=options).status_code == 204
+            replacement = managed_key("a")
+            assert replacement["key"] != keys["a"]
+            assert edge.post(target, json={}, headers={"X-API-Key": keys["a"]}).status_code == 403
+            assert edge.post(target, json={}, headers={"X-API-Key": replacement["key"]}).status_code == 422
+            assert so.post(SO + "/api/v1/modules/ro/disconnect", headers=headers("a")).status_code == 204
+            assert db.org_api_keys.find_one({"id": replacement["key_id"]})["revoked_at"] is not None
+            assert edge.post(target, json={}, headers={"X-API-Key": replacement["key"]}).status_code == 403
+            assert edge.post(target, json={}, headers={"X-API-Key": keys["b"]}).status_code == 422
+            assert db.org_api_keys.count_documents({"serviceops_company_id": "tenant-a"}) == 1
+            print("SO_RO_MANAGED_REVOKE_ROTATE=PASS", flush=True)
             print("SO_RO_PHASE=OUTAGE", flush=True)
             docker("stop", CONTAINERS[2])
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("b"),
@@ -348,7 +428,7 @@ def scenario(ro: Path, temp: Path) -> None:
             confirmed = so.post(SO + "/api/v1/orders/order-b/confirm", headers=headers("b"),
                                 json={"revision": order.json()["revision"], "key": "confirm-b"})
             assert confirmed.status_code == 200
-            assert set(db.list_collection_names()) <= {"organizations", "org_api_keys"}
+            assert set(db.list_collection_names()) <= {"organizations", "org_api_keys", "sdk_application_owners"}
             print("SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS", flush=True)
     finally:
         stop_serviceops(process)
