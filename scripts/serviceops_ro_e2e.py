@@ -238,6 +238,16 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
             self.commits = 0
 
         def query(self, document, variables=None):
+            if "projectToken" in document:
+                return {"projectToken": {"projectId": project, "environmentId": env}}
+            if "project(id:" in document:
+                assert variables == {"id": project}
+                return {"project": {"id": project,
+                    "environments": {"edges": [{"node": {"id": env, "name": "development"}}]},
+                    "services": {"edges": [
+                        {"node": {"id": service, "name": "serviceops"}},
+                        {"node": {"id": worker, "name": "serviceops-worker"}},
+                    ]}}}
             if "environmentStagedChanges(" in document:
                 return {"environmentStagedChanges": None}
             if "environmentStageChanges(" in document:
@@ -290,6 +300,10 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
     os.environ["SSL_CERT_FILE"] = str(cert)
     try:
         op.verified_org(core, spec)
+        target = op.serviceops_ro_target(spec)
+        assert target["service_id"] == service and "caller_service_id" not in target
+        rail.validate_scope(target["environment_name"], target["service_id"], None,
+                            worker_service_name=target["service_name"])
         op.issue_serviceops_ro_provisioner(core, rail, spec)
         op.issue_serviceops_ro_provisioner(core, rail, spec)
     finally:
