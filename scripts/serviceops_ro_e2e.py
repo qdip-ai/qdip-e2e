@@ -8,6 +8,7 @@ through the same TLS edge and ingress, with Warsaw and Krakow road graphs. No pr
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -223,12 +224,40 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
     """Actual operator + Core HTTPS; Railway provider boundary is synthetic."""
     sys.path.insert(0, str(backend))
     from scripts import plugin_provision_once as op
-    from scripts.provision_remote_credentials import Core
+    from scripts.provision_remote_credentials import Core, ProvisioningError
     from scripts.sdk_credential_reconciler import RailwayOps
 
     project, env, service, worker = (
         "00000000-0000-4000-8000-00000000000" + n for n in ("1", "2", "3", "4")
     )
+
+    def trace_http(operation, call):
+        print("SO_RO_BOOTSTRAP_PHASE=" + operation, flush=True)
+        try:
+            return call()
+        except ProvisioningError as exc:
+            status = re.search(r"HTTP ([1-5][0-9]{2})", str(exc))
+            print("SO_RO_BOOTSTRAP_HTTP=" + (status.group(1) if status else "UNKNOWN"), flush=True)
+            raise
+
+    class ObservedCore(Core):
+        def call(self, path, body=None):
+            if path == "organizations":
+                label = "ORG"
+            elif path.endswith("/sdk-credential-reconciliation-lease"):
+                label = "LEASE_" + {"acquire": "ACQUIRE", "assert": "ASSERT", "release": "RELEASE"}[body["action"]]
+            elif path.endswith("/revoke"):
+                label = "REVOKE"
+            elif path.endswith("/keys"):
+                label = "ISSUE" if body is not None else "LIST"
+            else:
+                raise AssertionError("Unexpected Core operation")
+            return trace_http(label, lambda: super(ObservedCore, self).call(path, body))
+
+    actual_probe = op._post_json
+
+    def observed_probe(url, headers, body):
+        return trace_http("AUTH_PROBE", lambda: actual_probe(url, headers, body))
 
     class FixtureRailway(RailwayOps):
         def __init__(self):
@@ -295,7 +324,7 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
         "key_ttl_days": 30, "application": None, "actor": "fixture",
         "review_reference": "qdip-ai/qdip-core/pull/833",
     }))
-    rail, core = FixtureRailway(), Core(CORE, platform)
+    rail, core = FixtureRailway(), ObservedCore(CORE, platform)
     old_ca = os.environ.get("SSL_CERT_FILE")
     os.environ["SSL_CERT_FILE"] = str(cert)
     try:
@@ -304,9 +333,27 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
         assert target["service_id"] == service and "caller_service_id" not in target
         rail.validate_scope(target["environment_name"], target["service_id"], None,
                             worker_service_name=target["service_name"])
+        op._post_json = observed_probe
         op.issue_serviceops_ro_provisioner(core, rail, spec)
         op.issue_serviceops_ro_provisioner(core, rail, spec)
+    except ProvisioningError as exc:
+        # Fixed categories only; neither exception text nor response body is emitted.
+        message = str(exc)
+        categories = {
+            "QDIP did not attest exact scoped key policy": "POLICY_ATTESTATION",
+            "Core did not attest credential reconciliation lease": "LEASE_ATTESTATION",
+            "Core did not issue a complete credential": "ISSUE_RESPONSE",
+            "RO_PROVISIONER_AUTH_UNVERIFIED": "AUTH_RESPONSE",
+            "RO_PROVISIONER_DELIVERY_AMBIGUOUS": "AMBIGUOUS",
+            "Sealed credential": "SEALED_METADATA",
+            "Railway sealed delivery": "SEALED_DELIVERY",
+            "Remote credential operation failed": "HTTP_OPERATION",
+        }
+        code = next((value for prefix, value in categories.items() if message.startswith(prefix)), "OTHER")
+        print("SO_RO_BOOTSTRAP_ERROR=" + code, flush=True)
+        raise
     finally:
+        op._post_json = actual_probe
         if old_ca is None:
             os.environ.pop("SSL_CERT_FILE", None)
         else:
@@ -326,7 +373,7 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
     return secret
 
 
-def scenario(ro: Path, temp: Path, backend: Path) -> None:
+def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> None:
     cert, tls_key, jwt_public, signer = create_identity_fixture(temp)
     # Railway terminates TLS at the edge; test TLS locally without changing proxy locations.
     template = (ro / "apps/demo/nginx.conf.template").read_text()
@@ -399,6 +446,9 @@ def scenario(ro: Path, temp: Path, backend: Path) -> None:
         else:
             raise RuntimeError("Core HTTPS not ready")
     keys["provisioner"] = provision_server_key(backend, cert, keys["platform"], db)
+    if bootstrap_only:
+        mongo.close()
+        return
     print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
     start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
@@ -615,7 +665,8 @@ def main() -> None:
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
         try:
-            scenario(Path(sys.argv[1]).resolve(), Path(folder).resolve(), Path(sys.argv[2]).resolve())
+            scenario(Path(sys.argv[1]).resolve(), Path(folder).resolve(), Path(sys.argv[2]).resolve(),
+                     bootstrap_only=sys.argv[3:] == ["--check-operator-bootstrap"])
         except Exception as exc:
             # Report only a line number in this public test, never a private traceback.
             frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
@@ -629,7 +680,8 @@ def main() -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["docker", "network", "rm", NETWORK], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("SO_RO_E2E_RESULT=PASS", flush=True)
+    if sys.argv[3:] != ["--check-operator-bootstrap"]:
+        print("SO_RO_E2E_RESULT=PASS", flush=True)
 
 
 if __name__ == "__main__":

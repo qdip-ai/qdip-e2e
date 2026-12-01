@@ -410,6 +410,8 @@ jobs:
         run: python suite/scripts/safe_stage.py --timeout 90 serviceops-ro-startup -- python suite/scripts/serviceops_ro_e2e.py --check-so-startup
       - name: Build actual Core provisioning API
         run: python suite/scripts/safe_stage.py --timeout 900 ro-provisioner-image -- docker build -f backend/Dockerfile -t qdip-ro-provisioner-e2e backend
+      - name: Verify actual operator bootstrap before building routing images
+        run: python suite/scripts/safe_stage.py --timeout 120 ro-provisioner-bootstrap -- python suite/scripts/serviceops_ro_e2e.py ro backend --check-operator-bootstrap
       - name: Build exact private ingress image
         run: python suite/scripts/safe_stage.py --timeout 900 ro-ingress-image -- docker build -f backend/services/route_optimizer_worker/Dockerfile.sdk03-ingress -t qdip-ro-ingress-e2e backend
       - name: Build actual RO Worker and existing TLS edge image
