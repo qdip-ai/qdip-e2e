@@ -76,6 +76,7 @@ class PreparedDataTests(unittest.TestCase):
 
     def test_missing_artifact_builds_data_only_once_before_publish(self):
         with patch.object(images, "registry_digest", side_effect=[None, self.digest]), \
+                patch.object(images, "fetch_poland_input") as fetch, \
                 patch.object(images, "run_stage") as build, \
                 patch.object(images.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as docker:
             images.prepare(self.root, "geocoder", self.revision, self.manifest)
@@ -84,11 +85,42 @@ class PreparedDataTests(unittest.TestCase):
         self.assertEqual(stage, "ro-national-geocoder")
         self.assertEqual(args[args.index("--target") + 1], "geocoder-data")
         self.assertIn("--provenance=false", args)
+        self.assertIn("RO_POLAND_PREFETCHED=1", args)
+        self.assertTrue(args[args.index("--build-context") + 1].startswith("osm-input="))
+        fetch.assert_called_once()
         docker.assert_called_once()
         self.assertEqual(docker.call_args.args[0][:2], ["docker", "push"])
 
+    def test_fetch_national_source_records_exact_verified_bytes(self):
+        data = b"synthetic extract"
+        directory = self.root / "osm"
+        directory.mkdir()
+
+        def fetch(stage, timeout, args):
+            self.assertEqual(stage, "ro-geocoder-download")
+            self.assertEqual(args[:3], ["env", "-u", "GHCR_TOKEN"])
+            self.assertIn("qdip_route_optimizer.geocoder.download", args)
+            Path(args[args.index("--output") + 1]).write_bytes(data)
+
+        with patch.object(images, "run_stage", side_effect=fetch):
+            images.fetch_poland_input(self.root, directory)
+        self.assertEqual((directory / "poland.sha256").read_text(),
+                         hashlib.sha256(data).hexdigest() + "  poland.osm.pbf\n")
+
+    def test_failed_host_download_never_starts_docker_or_publishes(self):
+        with patch.object(images, "registry_digest", return_value=None), \
+                patch.object(images, "fetch_poland_input", side_effect=images.DataError("MISSING_NATIONAL_EXTRACT")), \
+                patch.object(images, "run_stage") as build, \
+                patch.object(images.subprocess, "run") as docker:
+            with self.assertRaisesRegex(images.DataError, "MISSING_NATIONAL_EXTRACT"):
+                images.prepare(self.root, "geocoder", self.revision, self.manifest)
+        build.assert_not_called()
+        docker.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+
     def test_failed_qualification_does_not_publish(self):
         with patch.object(images, "registry_digest", return_value=None), \
+                patch.object(images, "fetch_poland_input"), \
                 patch.object(images, "run_stage", side_effect=subprocess.CalledProcessError(1, ["build"])), \
                 patch.object(images.subprocess, "run") as docker:
             with self.assertRaises(subprocess.CalledProcessError):

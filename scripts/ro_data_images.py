@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -120,6 +121,24 @@ def run_stage(stage: str, timeout: int, argv: list[str]) -> None:
                     stage, "--", *argv], check=True)
 
 
+def fetch_poland_input(root: Path, directory: Path) -> None:
+    """Acquire the source over the runner network, never from a Docker RUN."""
+    pbf = directory / "poland.osm.pbf"
+    run_stage("ro-geocoder-download", 4200, [
+        "env", "-u", "GHCR_TOKEN", f"PYTHONPATH={root / 'src'}", sys.executable,
+        "-m", "qdip_route_optimizer.geocoder.download", "--city", "poland",
+        "--output", str(pbf),
+    ])
+    if not pbf.is_file() or pbf.stat().st_size == 0:
+        raise DataError("MISSING_NATIONAL_EXTRACT")
+    # The downloader checks the provider's MD5 before moving the file into place.
+    # Preserve the exact bytes across the separate local build context.
+    with pbf.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    (directory / "poland.sha256").write_text(f"{digest}  poland.osm.pbf\n")
+    print("RO_DATA_NATIONAL_INPUT_VERIFIED", flush=True)
+
+
 def prepare(root: Path, kind: str, revision: str, manifest: Path) -> None:
     tag = data_tag(root, kind, revision)
     digest = registry_digest(tag, missing_ok=True)
@@ -131,12 +150,18 @@ def prepare(root: Path, kind: str, revision: str, manifest: Path) -> None:
                  "poland": "ro-national-graph"}.get(kind, "ro-road-graph")
         target = "geocoder-data" if kind == "geocoder" else "graph-data"
         budget = 5400 if kind in {"poland", "geocoder"} else 900
-        run_stage(stage, budget, [
-            "docker", "build", "--progress=plain", "--platform=linux/amd64",
-            "--target", target, "--provenance=false", "--sbom=false",
-            "--label", "org.opencontainers.image.source=https://github.com/qdip-ai/qdip-e2e",
-            "-f", str(root / DOCKERFILES[kind]), "-t", tag, str(root),
-        ])
+        with tempfile.TemporaryDirectory(prefix="ro-osm-input-") as directory:
+            inputs = []
+            if kind == "geocoder":
+                fetch_poland_input(root, Path(directory))
+                inputs = ["--build-context", f"osm-input={directory}",
+                          "--build-arg", "RO_POLAND_PREFETCHED=1"]
+            run_stage(stage, budget, [
+                "docker", "build", "--progress=plain", "--platform=linux/amd64",
+                "--target", target, "--provenance=false", "--sbom=false",
+                "--label", "org.opencontainers.image.source=https://github.com/qdip-ai/qdip-e2e",
+                *inputs, "-f", str(root / DOCKERFILES[kind]), "-t", tag, str(root),
+            ])
         # Publish only the successful scratch target, never private build stages.
         result = subprocess.run(["docker", "push", tag], capture_output=True,
                                 text=True, timeout=1800, check=False)

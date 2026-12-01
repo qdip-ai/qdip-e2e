@@ -24,7 +24,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "ro-national-graph", "ro-national-geocoder", "ro-prepared-runtime", "ro-prepared-index-ready",
+    "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
 
@@ -87,7 +87,7 @@ def main() -> int:
     if command[:1] == ["--"]:
         command = command[1:]
     # Country-scale offline imports need a larger bounded budget than city fixtures.
-    max_timeout = 5400 if args.stage in {"ro-national-graph", "ro-national-geocoder"} else 1800
+    max_timeout = 5400 if args.stage in {"ro-national-graph", "ro-national-geocoder", "ro-geocoder-download"} else 1800
     if not command or args.timeout < 1 or args.timeout > max_timeout:
         return 2
     temp = os.environ.get("RUNNER_TEMP")
@@ -96,7 +96,7 @@ def main() -> int:
         return 2
     path = Path(temp) / f"qdip-{args.stage}.log"
     try:
-        if args.stage == "ro-national-geocoder":
+        if args.stage in {"ro-national-geocoder", "ro-geocoder-download"}:
             returncode = run_geocoder_build(command, args.cwd, path, args.timeout)
         else:
             with path.open("wb") as log:
@@ -182,7 +182,7 @@ def main() -> int:
     with (Path(temp) / "qdip-stage-results.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps({"stage": args.stage, "status": status}) + chr(10))
     if args.stage in {"ro-ingress-image", "ro-road-graph", "ro-national-graph",
-                      "ro-national-geocoder", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
+                      "ro-national-geocoder", "ro-geocoder-download", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
         # Fixed diagnostic categories only. No private code, paths, raw logs or secrets.
         source = path.read_text(encoding="utf-8", errors="replace")
         categories = (
@@ -198,7 +198,7 @@ def main() -> int:
             (r"ERROR collecting|ImportError|ModuleNotFoundError", "IMPORT"),
             (r"no space left on device", "DISK"),
             (r"exit code: 137|Killed|Cannot allocate memory|bad_alloc", "MEMORY"),
-            (r"curl: \([0-9]+\)", "DATA_DOWNLOAD"),
+            (r"curl: \([0-9]+\)|QDIP_OSM_CHECKSUM_ERROR=|OSM_TRANSFER_(?:STALLED|FATAL|ATTEMPTS_EXHAUSTED)", "DATA_DOWNLOAD"),
         )
         observed = [code for pattern, code in categories if re.search(pattern, source, re.I)]
         # Numeric curl evidence only; never output the URL, headers or raw logs.
