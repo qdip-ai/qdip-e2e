@@ -382,7 +382,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 4d9fd2a8bcbd6ad5e2279f37074843cc0240412b
+          ref: e18cbe5f764b76a16cec9384d485367bf3c6c40b
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -418,5 +418,7 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 300 ro-edge-image -- docker build -f ro/apps/demo/Dockerfile -t qdip-ro-edge-e2e ro
       - name: Build real Warsaw road graph
         run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.warsaw -t qdip-ro-osrm-e2e ro
+      - name: Build real Krakow road graph
+        run: python suite/scripts/safe_stage.py --timeout 900 ro-road-graph -- docker build -f ro/services/route_optimizer_osrm/Dockerfile.krakow -t qdip-ro-osrm-krakow-e2e ro
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
         run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro
