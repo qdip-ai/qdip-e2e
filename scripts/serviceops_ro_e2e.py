@@ -423,7 +423,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             "plugin_id": plugin, "allowed_capabilities": [cap],
             "name": "fixture-" + name, "key_prefix": keys[name][:12],
             "environment": "production", "created_at": created_at,
-            "created_by": "fixture", "expires_at": None,
+            "created_by": "fixture", "expires_at": None, "last_used_at": None,
         })
     # Actual deployed Core API router/middleware; no mock provisioning response.
     start(CONTAINERS[5], "ro-provisioner", "qdip-ro-provisioner-e2e",
