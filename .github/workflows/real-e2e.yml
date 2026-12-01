@@ -402,6 +402,8 @@ jobs:
           python-version: '3.12'
       - name: Install existing ServiceOps package and disposable Mongo client
         run: python suite/scripts/safe_stage.py --timeout 300 serviceops-install -- python -m pip install ./serviceops "pymongo>=4.9,<5"
+      - name: Check actual ServiceOps startup before building RO images
+        run: python suite/scripts/safe_stage.py --timeout 90 serviceops-ro-startup -- python suite/scripts/serviceops_ro_e2e.py --check-so-startup
       - name: Build exact private ingress image
         run: python suite/scripts/safe_stage.py --timeout 900 ro-ingress-image -- docker build -f backend/services/route_optimizer_worker/Dockerfile.sdk03-ingress -t qdip-ro-ingress-e2e backend
       - name: Build actual RO Worker and existing TLS edge image

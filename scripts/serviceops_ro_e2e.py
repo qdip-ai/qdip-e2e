@@ -66,6 +66,7 @@ def wait_container_http(name: str, url: str) -> None:
 def wait_http(client: httpx.Client, url: str, process=None) -> None:
     for _ in range(100):
         if process is not None and process.poll() is not None:
+            print(f"SO_RO_CHILD_EXIT={process.returncode}", flush=True)
             raise RuntimeError("ServiceOps exited")
         try:
             if client.get(url, timeout=1).status_code == 200:
@@ -77,16 +78,33 @@ def wait_http(client: httpx.Client, url: str, process=None) -> None:
 
 
 def run_so() -> None:
-    import uvicorn
-    from types import SimpleNamespace
-    from serviceops_api import auth
-    from serviceops_api.app import app
+    phase = "APP_IMPORT"
+    print("SO_RO_CHILD_PHASE=" + phase, flush=True)
+    try:
+        import uvicorn
+        from types import SimpleNamespace
+        from serviceops_api import auth
+        from serviceops_api.app import app
 
-    public = serialization.load_pem_public_key(Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes())
-    # Only the provider JWKS is synthetic; signature/claims/membership remain real.
-    auth._keys = lambda issuer: SimpleNamespace(
-        get_signing_key_from_jwt=lambda token: SimpleNamespace(key=public))
-    uvicorn.run(app, host="127.0.0.1", port=18444, lifespan="off", access_log=False)
+        phase = "JWT_FIXTURE"
+        print("SO_RO_CHILD_PHASE=" + phase, flush=True)
+        public = serialization.load_pem_public_key(Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes())
+        # Only the provider JWKS is synthetic; signature/claims/membership remain real.
+        auth._keys = lambda issuer: SimpleNamespace(
+            get_signing_key_from_jwt=lambda token: SimpleNamespace(key=public))
+        phase = "UVICORN"
+        print("SO_RO_CHILD_PHASE=" + phase, flush=True)
+        uvicorn.run(app, host="127.0.0.1", port=18444, lifespan="off", access_log=False)
+        print("SO_RO_CHILD_PHASE=UVICORN_RETURNED", flush=True)
+    except BaseException as exc:
+        # Raw exception/traceback remains in the ephemeral private log.
+        print("SO_RO_CHILD_ERROR_CLASS=" + type(exc).__name__, flush=True)
+        if isinstance(exc, ModuleNotFoundError):
+            module = (exc.name or "").split(".")[0]
+            known = {"serviceops_api", "serviceops_core", "uvicorn", "httpx", "jwt",
+                     "fastapi", "pydantic", "PIL", "reportlab", "qrcode", "cryptography"}
+            print("SO_RO_CHILD_MISSING=" + (module if module in known else "OTHER"), flush=True)
+        raise
 
 
 def seed_so(path: Path) -> None:
@@ -128,7 +146,7 @@ def assert_result(result: dict) -> None:
     assert len(result["graph_id"].rsplit("/", 1)[-1]) == 64
 
 
-def scenario(ro: Path, temp: Path) -> None:
+def create_identity_fixture(temp: Path):
     cert, tls_key, jwt_public = (temp / n for n in ("cert.pem", "tls.key", "jwt.pem"))
     subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
                     "-keyout", str(tls_key), "-out", str(cert), "-days", "1",
@@ -138,6 +156,49 @@ def scenario(ro: Path, temp: Path) -> None:
     signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwt_public.write_bytes(signer.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    return cert, tls_key, jwt_public, signer
+
+
+def start_serviceops(temp: Path, cert: Path, jwt_public: Path):
+    db_path = temp / "serviceops.sqlite"
+    print("SO_RO_PHASE=SEED_SO", flush=True)
+    seed_so(db_path)
+    print("SO_RO_PHASE=SO_SEEDED", flush=True)
+    env = dict(os.environ, E2E_JWT_PUBLIC=str(jwt_public), SERVICEOPS_DB_PATH=str(db_path),
+               SERVICEOPS_OIDC_ISSUER=ISSUER, SERVICEOPS_OIDC_AUDIENCE=PROJECT,
+               SERVICEOPS_OIDC_CLIENT_ID="fixture-client", SERVICEOPS_RO_BASE_URL=EDGE,
+               SERVICEOPS_SECRET_KEY=Fernet.generate_key().decode(), SSL_CERT_FILE=str(cert),
+               NO_PROXY="127.0.0.1,localhost")
+    return subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve-so"], env=env)
+
+
+def stop_serviceops(process) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def check_serviceops_startup() -> None:
+    # Same installed SO distribution, fixtures, env and child command as the full test.
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+        temp = Path(folder).resolve()
+        cert, _, public, _ = create_identity_fixture(temp)
+        process = start_serviceops(temp, cert, public)
+        try:
+            with httpx.Client(trust_env=False, timeout=1) as client:
+                wait_http(client, SO + "/health", process)
+                wait_http(client, SO + "/readyz", process)
+            print("SO_RO_STARTUP=PASS", flush=True)
+        finally:
+            stop_serviceops(process)
+
+
+def scenario(ro: Path, temp: Path) -> None:
+    cert, tls_key, jwt_public, signer = create_identity_fixture(temp)
     # Railway terminates TLS at the edge; test TLS locally without changing proxy locations.
     template = (ro / "apps/demo/nginx.conf.template").read_text()
     assert template.count("listen ${PORT};") == 1
@@ -194,16 +255,7 @@ def scenario(ro: Path, temp: Path) -> None:
         "-v", str(cert) + ":/test-certs/cert.pem:ro",
         "-v", str(tls_key) + ":/test-certs/tls.key:ro",
     ], {"PORT": "8080", "RO_SDK03_PROXY_ENABLED": "true"})
-    db_path = temp / "serviceops.sqlite"
-    print("SO_RO_PHASE=SEED_SO", flush=True)
-    seed_so(db_path)
-    print("SO_RO_PHASE=SO_SEEDED", flush=True)
-    env = dict(os.environ, E2E_JWT_PUBLIC=str(jwt_public), SERVICEOPS_DB_PATH=str(db_path),
-               SERVICEOPS_OIDC_ISSUER=ISSUER, SERVICEOPS_OIDC_AUDIENCE=PROJECT,
-               SERVICEOPS_OIDC_CLIENT_ID="fixture-client", SERVICEOPS_RO_BASE_URL=EDGE,
-               SERVICEOPS_SECRET_KEY=Fernet.generate_key().decode(), SSL_CERT_FILE=str(cert),
-               NO_PROXY="127.0.0.1,localhost")
-    process = subprocess.Popen([sys.executable, __file__, "--serve-so"], env=env)
+    process = start_serviceops(temp, cert, jwt_public)
     try:
         def headers(name):
             now = int(time.time())
@@ -299,12 +351,7 @@ def scenario(ro: Path, temp: Path) -> None:
             assert set(db.list_collection_names()) <= {"organizations", "org_api_keys"}
             print("SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS", flush=True)
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        stop_serviceops(process)
         mongo.close()
 
 
@@ -332,5 +379,7 @@ def main() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--serve-so"]:
         run_so()
+    elif sys.argv[1:] == ["--check-so-startup"]:
+        check_serviceops_startup()
     else:
         main()
