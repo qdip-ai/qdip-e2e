@@ -382,7 +382,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 94ce575ca4c33479b339eebd14efff117712725b
+          ref: 4d9fd2a8bcbd6ad5e2279f37074843cc0240412b
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -404,6 +404,8 @@ jobs:
         run: python suite/scripts/safe_stage.py --timeout 300 serviceops-install -- python -m pip install ./serviceops "pymongo>=4.9,<5"
       - name: ServiceOps HTTP regression
         run: python suite/scripts/safe_stage.py --timeout 180 serviceops-ro-regression -- python -m unittest discover -s serviceops/tests -p test_serviceops_app.py
+      - name: Verify field scheduling invariants
+        run: python suite/scripts/safe_stage.py --timeout 120 serviceops-ro-field-regression -- python -m unittest discover -s serviceops/tests -p test_ro_field_schedule.py
       - name: Check actual ServiceOps startup before building RO images
         run: python suite/scripts/safe_stage.py --timeout 90 serviceops-ro-startup -- python suite/scripts/serviceops_ro_e2e.py --check-so-startup
       - name: Build actual Core provisioning API
