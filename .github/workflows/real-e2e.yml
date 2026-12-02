@@ -426,7 +426,7 @@ jobs:
       github.event.repository.private == false &&
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'test/167-ro-base-address') ||
+        (github.head_ref == 'test/167-ro-base-address' || github.head_ref == 'fix/undefined-ro-data-release')) ||
        (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-ro-sdk03' &&
         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/167-ro-base-address')))
     runs-on: ubuntu-24.04
@@ -444,7 +444,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: dcde9cebe6202ebc7ac01eca89b481858613433a
+          ref: eaa03bef8f8a6fa31fabc64c2450e8c6836c378f
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
@@ -452,7 +452,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: aa67bc6983a14227182bf3ee639d81dfdf232421
+          ref: 2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -460,7 +460,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-ro
-          ref: fc4371bd19505b9539d0e0601a5008aeb8471601
+          ref: a49803e71780c8e4b375ce2f015c6758a009c0b5
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: ro
           persist-credentials: false
@@ -479,9 +479,12 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python -m unittest discover -s suite/tests -p test_ro_data_images.py
-          for kind in warsaw krakow poland geocoder; do
+          for kind in warsaw krakow; do
             python suite/scripts/ro_data_images.py resolve --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
           done
+      - name: Verify private RO release-assembly integrity regressions
+        run: |
+          python suite/scripts/safe_stage.py --timeout 120 ro-release-assembly-regression -- python -m unittest discover -s ro/tests -p test_ro_release_data.py
       - name: Install existing ServiceOps package and disposable Mongo client
         run: python suite/scripts/safe_stage.py --timeout 300 serviceops-install -- python -m pip install ./serviceops "pymongo>=4.9,<5"
       - name: ServiceOps HTTP regression
@@ -503,11 +506,15 @@ jobs:
       - name: RO depot resolver regression in actual Worker image
         run: |
           python suite/scripts/safe_stage.py --timeout 180 ro-depot-worker-regression -- docker run --rm --user 0 -v "$PWD/ro/tests/test_depot_address.py:/tmp/test_depot_address.py:ro" -v "$PWD/ro/tests/test_poland_coverage.py:/tmp/test_poland_coverage.py:ro" -v "$PWD/ro/src/qdip_route_optimizer/geocoder:/app/qdip_route_optimizer/geocoder:ro" qdip-ro-worker-e2e sh -c 'python -m pip install --no-cache-dir pytest && python -m pytest -q /tmp/test_depot_address.py /tmp/test_poland_coverage.py'
-      - name: Assemble actual runtime images from prepared OSM data
+      - name: Assemble actual city runtime images from prepared OSM data
         run: |
-          for kind in warsaw krakow poland geocoder; do
+          for kind in warsaw krakow; do
             python suite/scripts/ro_data_images.py build-runtime --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
           done
+      - name: Build exact Railway national providers using public data releases
+        run: |
+          python suite/scripts/safe_stage.py --timeout 1200 ro-prepared-runtime -- docker build --progress=plain -f ro/services/route_optimizer_osrm/Dockerfile.poland-release --build-arg RO_DATA_RELEASE_TAG=ro-osm-poland-2c8de8de02dc32f9 --build-arg RO_DATA_RELEASE_MANIFEST_SHA256=d337cb0895d5746c30398be73b2bd418e0f1e23e78386f86176c09ae4d854ac2 -t qdip-ro-osrm-poland-e2e ro
+          python suite/scripts/safe_stage.py --timeout 1200 ro-prepared-runtime -- docker build --progress=plain -f ro/examples/route-optimizer/private-geocoder/Dockerfile.release --build-arg RO_DATA_RELEASE_TAG=ro-osm-geocoder-0a74acd66dd8692f --build-arg RO_DATA_RELEASE_MANIFEST_SHA256=e047ab0b6fb4ca8a2c085919cceb3271900103518673da27c0810881d6d1a276 -t qdip-ro-geocoder-qualified ro
       - name: Verify actual packaged national index readiness
         run: |
           python suite/scripts/safe_stage.py --timeout 120 ro-prepared-index-ready -- docker run --rm --entrypoint python qdip-ro-geocoder-qualified -c 'import asyncio, os, secrets; os.environ["ROUTE_GEOCODER_TOKEN"] = secrets.token_hex(32); from qdip_route_optimizer.geocoder.api import ready; assert asyncio.run(ready()) == {"status": "ready"}'
