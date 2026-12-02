@@ -172,6 +172,20 @@ def run(backend, rr, temp):
                 "expected_revision":imported["primary"]["revision"],
                 "shortage_cost_cents_per_unit":100,"excess_cost_cents_per_unit":10})
             assert forecast["advisory"] and forecast["purchase_authorized"] is False
+            record=db.org_api_keys.find_one({"id":ka["key_id"]})
+            scope=hashlib.sha256(record["org_id"].encode()).hexdigest()[:24]
+            artifact=forecast["artifact"]
+            assert artifact["execution_id"]==scope+":"+artifact["request_payload"]["execution_id"]
+            assert len(artifact["request_payload"]["history"])==70
+            economic=call("POST","/inventory/primary/rr-advice",{
+                "expected_revision":imported["primary"]["revision"],
+                "shortage_cost_cents_per_unit":100,"excess_cost_cents_per_unit":10,
+                "standard":{"lead_time_days":2,"unit_price_cents":50},
+                "express":{"lead_time_days":1,"unit_price_cents":75}})
+            assert economic["purchase_authorized"] is False
+            decision=economic["artifact"]
+            assert decision["execution_id"]==scope+":"+decision["request_payload"]["part"]["execution_id"]
+            assert decision["request_payload"]["standard"]["unit_price_cents"]==50
             print("SO_RR_OBSERVED_HISTORY=PASS",flush=True)
             approval=call("PUT","/inventory/primary/substitutes/alternate",{
                 "primary_units":1,"alternate_units":2,"priority":1,"cost_cents_per_lot":0,
@@ -185,8 +199,14 @@ def run(backend, rr, temp):
             assert plan["covered_tasks"]==1 and len(plan["uncovered"])==1
             assert plan["lines"][0]["selected_sku"]=="alternate"
             assert plan["lines"][0]["stock_units"]==2
-            assert call("GET","/inventory")[0]["reserved"]==0
+            assert all(x["reserved"]==0 for x in call("GET","/inventory"))
             call("POST","/inventory/rr-portfolio/"+plan["proposal_id"]+"/apply",name="b",status=404)
+            alternate=next(x for x in call("GET","/inventory") if x["sku"]=="alternate")
+            call("PUT","/inventory/alternate",{"name":"alternate","unit":"pcs","on_hand":2,
+                "lead_time_days":2,"expected_revision":alternate["revision"],"key":secrets.token_hex(12)})
+            call("POST","/inventory/rr-portfolio/"+plan["proposal_id"]+"/apply",status=409)
+            assert all(x["reserved"]==0 for x in call("GET","/inventory"))
+            plan=call("POST","/inventory/rr-portfolio",{"deadline_days":0})
             result=call("POST","/inventory/rr-portfolio/"+plan["proposal_id"]+"/apply")
             assert len(result["reserved_tasks"])==1
             assert call("POST","/inventory/rr-portfolio/"+plan["proposal_id"]+"/apply")==result
