@@ -124,6 +124,11 @@ def main() -> int:
                 Path(args.output).write_bytes(path.read_bytes())
         except OSError:
             status = "INFRA_FAIL"
+    if args.stage == "serviceops-rr-e2e" and path.exists():
+        source = path.read_text(encoding="utf-8", errors="replace")
+        for line in source.splitlines():
+            if re.fullmatch(r"SO_RR_(?:KEYS|OBSERVED_HISTORY|PORTFOLIO|REVOCATION)=PASS|SO_RR_FAILURE_LINE=[0-9]{1,5}|SO_RR_FAILURE_TYPE=[A-Za-z_][A-Za-z0-9_]{0,80}", line):
+                print(line)
     if args.stage == "mongodb-recovery" and status == "PASS":
         # This specific runner restores only an invented database on a loopback
         # native Mongo replica. Publish bounded numbers/statuses, never the

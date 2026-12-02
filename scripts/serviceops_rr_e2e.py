@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 
 import certifi
@@ -202,5 +203,13 @@ if __name__=="__main__":
         run_so()
     else:
         assert os.environ.get("GITHUB_ACTIONS")=="true"
-        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-            run(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),Path(folder))
+        try:
+            with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+                run(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),Path(folder))
+        except Exception as exc:
+            frames=[f for f in traceback.extract_tb(exc.__traceback__)
+                    if Path(f.filename).resolve()==Path(__file__).resolve()]
+            if frames:
+                print(f"SO_RR_FAILURE_LINE={frames[-1].lineno}",flush=True)
+            print("SO_RR_FAILURE_TYPE="+type(exc).__name__,flush=True)
+            raise
