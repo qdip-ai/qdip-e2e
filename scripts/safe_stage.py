@@ -23,6 +23,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
+    "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
