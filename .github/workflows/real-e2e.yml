@@ -529,7 +529,7 @@ jobs:
       github.event.repository.private == false &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/170-serviceops-rr'
+      (github.head_ref == 'test/170-serviceops-rr' || github.head_ref == 'test/177-rr-web-ingress')
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:
@@ -556,21 +556,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: 838b8f7c0b81a5fde1b56448a53f9fb1c7b113a3
+          ref: 7bf2b63ed8b6dc92792a9e08422d24451488711d
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 60094c0a2f877181eeea828d8a6dfe46fd1eb11f
+          ref: 38aecdf32905d6f39a8fe83ac0c2d97eaaba4413
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-rr
-          ref: 3e2f134d154e3b2ef27fa963d34c523350509699
+          ref: 452d7744916910f67479a3e4c15ee90f6ee5dab5
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: rr
           persist-credentials: false
@@ -592,6 +592,12 @@ jobs:
         run: |
           python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops serviceops-rr-regression -- python -m unittest -v tests.test_inventory tests.test_material_import tests.test_rr_material_plan tests.test_serviceops_app.ModuleTests tests.test_serviceops_app.RRArtifactTests tests.test_feedback_reporting
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test -- --run src/dashboard/Plugins.test.tsx src/feedback/capture.test.ts && npm run build"
+      - name: Build actual standalone RR web ingress
+        run: |
+          cd rr/web
+          npx --yes pnpm@10.22.0 install --frozen-lockfile
+          npx --yes pnpm@10.22.0 exec vitest run src/lib/rr-serviceops-rewrites.vitest.test.ts
+          npx --yes pnpm@10.22.0 exec next build
       - name: Start existing disposable native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
