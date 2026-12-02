@@ -131,6 +131,18 @@ def run(backend, rr, temp):
         with httpx.Client(verify=str(ca),trust_env=False,timeout=60,follow_redirects=False) as client:
             def call(method,path,body=None,name="a",status=200):
                 response=client.request(method,SO+"/api/v1"+path,headers=headers(name),json=body)
+                if response.status_code!=status:
+                    # Emit only caller source line, HTTP status and fixed machine codes.
+                    print(f"SO_RR_HTTP_FAILURE={sys._getframe(1).f_lineno}:{response.status_code}:{status}",flush=True)
+                    try:
+                        detail=response.json()
+                        code=detail.get("code") or detail.get("error")
+                        if isinstance(code,dict):
+                            code=code.get("code")
+                        if isinstance(code,str) and code.isascii() and code.replace("_","").isalnum() and len(code)<=80:
+                            print("SO_RR_ERROR_CODE="+code,flush=True)
+                    except (ValueError,AttributeError):
+                        pass
                 assert response.status_code==status, f"{method} {path}: {response.status_code} != {status}"
                 return response.json() if response.content else None
 
