@@ -43,6 +43,7 @@ PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
 POLAND_CONSOLIDATED = os.environ.get("RO_POLAND_CONSOLIDATED") == "1"
+POLAND_ONLY = os.environ.get("RO_POLAND_ONLY") == "1"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
               "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test", "qdip-ro-geocoder-test", "qdip-ro-osrm-poland-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
@@ -398,6 +399,15 @@ def geocoder_fixture(path: Path) -> None:
                 (city, "ambiguous", "2", lat, lon),
                 (city, "ambiguous", "2", lat + 0.01, lon),
             ])
+        if POLAND_ONLY:
+            # Exercise the actual readiness endpoint's index-size contract.
+            # Synthetic lookup rows are intentionally distinct from test addresses.
+            for city, lat, lon in (("warsaw", 52.22, 21.01), ("krakow", 50.06, 19.94),
+                                   ("kyiv", 50.45, 30.52), ("berlin", 52.52, 13.40)):
+                db.executemany("INSERT INTO points VALUES (?,?,?,?,?)",
+                               [(city, "readiness fixture", str(i), lat, lon) for i in range(100)])
+            db.executemany("INSERT INTO poland_points VALUES (?,?,?,?,?,?)",
+                           [("gdansk", "readiness fixture", str(i), "", 54.35, 18.65) for i in range(100)])
     path.chmod(0o644)
 
 
@@ -497,7 +507,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
     start(CONTAINERS[7], "ro-geocoder.railway.internal", "qdip-ro-worker-e2e", [
         "-v", str(ro / "src/qdip_route_optimizer/geocoder") + ":/app/qdip_route_optimizer/geocoder:ro",
         "-v", str(fixture_db) + ":/data/addresses.sqlite:ro",
-    ], {"ROUTE_GEOCODER_TOKEN": geocoder_token, "ROUTE_GEOCODER_DB": "/data/addresses.sqlite"},
+    ], {"ROUTE_GEOCODER_TOKEN": geocoder_token, "ROUTE_GEOCODER_DB": "/data/addresses.sqlite",
+        "ROUTE_GEOCODER_REQUIRE_POLAND": "true" if POLAND_ONLY else "false"},
         ["uvicorn", "qdip_route_optimizer.geocoder.api:app", "--host", "0.0.0.0",
          "--port", "8080", "--no-access-log"])
     wait_container_http(CONTAINERS[7], "http://127.0.0.1:8080/health")
@@ -514,14 +525,23 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
     wait_container_http(CONTAINERS[2], f"http://{warsaw_provider}:5000/nearest/v1/driving/21.0122,52.2297")
     wait_container_http(CONTAINERS[2], f"http://{krakow_provider}:5000/nearest/v1/driving/19.9450,50.0647")
     wait_container_http(CONTAINERS[2], "http://ro-osrm-poland:5000/nearest/v1/driving/18.6466,54.3520")
+    if POLAND_ONLY:
+        wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/providers")
+        subprocess.run(["docker", "exec", CONTAINERS[2], "python", "-c",
+                        "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health/providers',timeout=12)) == {'status':'ready','road_graphs':1,'geocoder':'ready'}"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
         "API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
         "ROUTE_CUSTOMER_API_ENABLED": "true", "ROUTE_CUSTOMER_ADDRESS_API_ENABLED": "true",
         "ROUTE_CUSTOMER_WORKER_ENABLED": "true", "ROUTE_CUSTOMER_WORKER_URL": "http://ro-worker:8080",
         "ROUTE_CUSTOMER_WORKER_SECRET": signing, "ROUTE_CUSTOMER_PREAUTH_REQUESTS_PER_MINUTE": "100",
+        "ROUTE_CUSTOMER_REQUIRED_ROAD_GRAPHS": "1" if POLAND_ONLY else "3",
         "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"})
     wait_container_http(CONTAINERS[1], "http://127.0.0.1:8000/health")
+    if POLAND_ONLY:
+        wait_container_http(CONTAINERS[1], "http://127.0.0.1:8000/health/ready")
+        print("SO_RO_POLAND_ONLY_READY=PASS", flush=True)
     print("SO_RO_PHASE=INGRESS_LIVE", flush=True)
     start(CONTAINERS[0], "ro-edge", "qdip-ro-edge-e2e", [
         "-p", "127.0.0.1:18443:8080",

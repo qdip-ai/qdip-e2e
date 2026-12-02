@@ -400,6 +400,8 @@ def main() -> int:
                        "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS",
                        "SO_RO_KRAKOW_FIELD_ADAPTER=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
                        "SO_RO_E2E_RESULT=PASS")
+            if os.environ.get("RO_POLAND_ONLY") == "1":
+                markers += ("SO_RO_POLAND_ONLY_READY=PASS",)
             if any(source.count(marker) != 1 for marker in markers):
                 status = "FAIL"
             else:
