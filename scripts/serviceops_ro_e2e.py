@@ -43,7 +43,7 @@ PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
-              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test")
+              "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test", "qdip-ro-geocoder-test", "qdip-ro-osrm-poland-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
 STOP = {"latitude": 52.2301, "longitude": 21.0124}
 KRAKOW_DEPOT = {"latitude": 50.0647, "longitude": 19.9450}
@@ -373,6 +373,31 @@ def provision_server_key(backend: Path, cert: Path, platform: str, db) -> str:
     return secret
 
 
+def geocoder_fixture(path: Path) -> None:
+    # Real SQLite lookup and real provider implementation; fixture addresses
+    # are invented and coordinates are known public road-network points.
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TABLE points (city TEXT, street TEXT, house TEXT,
+            lat REAL, lon REAL, PRIMARY KEY (city,street,house,lat,lon))""")
+        db.execute("""CREATE TABLE poland_points (locality TEXT, street TEXT, house TEXT,
+            postcode TEXT, lat REAL, lon REAL, PRIMARY KEY (locality,street,house,postcode,lat,lon))""")
+        db.executemany("INSERT INTO poland_points VALUES (?,?,?,?,?,?)", [
+            ("warszawa", "testowa", "1", "", DEPOT["latitude"], DEPOT["longitude"]),
+            ("krakow", "testowa", "1", "", KRAKOW_DEPOT["latitude"], KRAKOW_DEPOT["longitude"]),
+            ("gdansk", "testowa", "1", "", 54.3520, 18.6466),
+            ("nowa wies", "", "7", "32-001", KRAKOW_DEPOT["latitude"], KRAKOW_DEPOT["longitude"]),
+            ("nowa wies", "", "7", "11-001", DEPOT["latitude"], DEPOT["longitude"]),
+        ])
+        for city, depot in (("warsaw", DEPOT), ("krakow", KRAKOW_DEPOT)):
+            lat, lon = depot["latitude"], depot["longitude"]
+            db.executemany("INSERT INTO points VALUES (?,?,?,?,?)", [
+                (city, "testowa", "1", lat, lon),
+                (city, "ambiguous", "2", lat, lon),
+                (city, "ambiguous", "2", lat + 0.01, lon),
+            ])
+    path.chmod(0o644)
+
+
 def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> None:
     cert, tls_key, jwt_public, signer = create_identity_fixture(temp)
     # Railway terminates TLS at the edge; test TLS locally without changing proxy locations.
@@ -384,7 +409,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
     template = template.replace("listen [::]:${PORT};", "listen [::]:${PORT} ssl;")
     overlay = temp / "default.conf.template"
     overlay.write_text(template)
-    keys = {label: secrets.token_hex(32) for label in ("wrong", "platform", "assignment")}
+    keys = {label: secrets.token_hex(32) for label in ("wrong", "platform", "assignment", "coordinate_only")}
     signing, attestation = secrets.token_hex(32), secrets.token_hex(32)
     print("SO_RO_PHASE=NETWORK", flush=True)
     docker("network", "create", NETWORK)
@@ -415,6 +440,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
     })
     for name, org, plugin, cap, scopes in (
         ("wrong", ORG_B, "route-optimizer", ADDRESS, ["plugins:execute"]),
+        ("coordinate_only", ORG_B, "route-optimizer", COORD, ["plugins:execute"]),
         ("assignment", ORG_A, "qdip-serviceops", "serviceops.assignment.propose", ["plugins:read", "plugins:execute"]),
     ):
         db.org_api_keys.insert_one({
@@ -454,14 +480,30 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     start(CONTAINERS[6], "ro-osrm-krakow", "qdip-ro-osrm-krakow-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+    start(CONTAINERS[8], "ro-osrm-poland", "qdip-ro-osrm-poland-e2e", env={
+        "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+    fixture_db = temp / "geocoder.sqlite"
+    geocoder_fixture(fixture_db)
+    geocoder_token = secrets.token_hex(32)
+    start(CONTAINERS[7], "ro-geocoder.railway.internal", "qdip-ro-worker-e2e", [
+        "-v", str(ro / "src/qdip_route_optimizer/geocoder") + ":/app/qdip_route_optimizer/geocoder:ro",
+        "-v", str(fixture_db) + ":/data/addresses.sqlite:ro",
+    ], {"ROUTE_GEOCODER_TOKEN": geocoder_token, "ROUTE_GEOCODER_DB": "/data/addresses.sqlite"},
+        ["uvicorn", "qdip_route_optimizer.geocoder.api:app", "--host", "0.0.0.0",
+         "--port", "8080", "--no-access-log"])
+    wait_container_http(CONTAINERS[7], "http://127.0.0.1:8080/health")
     start(CONTAINERS[2], "ro-worker", "qdip-ro-worker-e2e", env={
+        "QDIP_ROUTE_GEOCODER_URL": "http://ro-geocoder.railway.internal:8080",
+        "QDIP_ROUTE_GEOCODER_TOKEN": geocoder_token,
         "QDIP_RO_PRIVATE_HMAC_SECRET": signing,
         "QDIP_ROUTE_OSRM_WARSAW": "http://ro-osrm:5000",
         "QDIP_ROUTE_OSRM_KRAKOW": "http://ro-osrm-krakow:5000",
+        "QDIP_ROUTE_OSRM_POLAND": "http://ro-osrm-poland:5000",
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/ready")
     wait_container_http(CONTAINERS[2], "http://ro-osrm:5000/nearest/v1/driving/21.0122,52.2297")
     wait_container_http(CONTAINERS[2], "http://ro-osrm-krakow:5000/nearest/v1/driving/19.9450,50.0647")
+    wait_container_http(CONTAINERS[2], "http://ro-osrm-poland:5000/nearest/v1/driving/18.6466,54.3520")
     print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
         "API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
@@ -504,11 +546,17 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             wait_http(edge, EDGE + "/health")
             wait_http(so, SO + "/health", process)
             print("SO_RO_PHASE=HTTP_READY", flush=True)
-            options = {"options": {"city": "warsaw", "depot": DEPOT}}
+            options = {"options": {"city": "warsaw", "depot_address": "Testowa 1"}}
             connect = SO + "/api/v1/modules/ro/connect"
             assert so.post(connect, headers=headers("a", operator=True), json=options).status_code == 403
             assert so.post(connect, headers=headers("a", org="tenant-b"), json=options).status_code == 403
             assert so.post(connect, headers=headers("a"), json={**options, "credential": "not-allowed-fixture"}).status_code == 422
+            assert so.post(connect, headers=headers("a"), json={"options": {"city": "warsaw", "depot": DEPOT}}).status_code == 422
+            resolve = EDGE + "/api/v1/customer-routes/resolve-depot"
+            for key in ("coordinate_only", "platform", "assignment"):
+                assert edge.post(resolve, headers={"X-API-Key": keys[key]},
+                                 json=options["options"]).status_code == 403
+            assert edge.post(resolve, json=options["options"]).status_code == 403
             for label in ("wrong", "platform", "assignment"):
                 assert so.get(CORE + PROVISION, headers={"X-API-Key": keys[label]}).status_code in (401, 403)
                 response = so.post(CORE + PROVISION, headers={"X-API-Key": keys[label]},
@@ -518,7 +566,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             orgs = []
             for name in ("a", "b"):
                 print("SO_RO_PHASE=CONNECT", flush=True)
-                tenant_options = options if name == "a" else {"options": {"city": "krakow", "depot": KRAKOW_DEPOT}}
+                tenant_options = options if name == "a" else {"options": {"city": "krakow", "depot_address": "Testowa 1"}}
                 response = so.post(connect, headers=headers(name), json=tenant_options)
                 assert response.status_code == 204
                 managed = managed_key(name)
@@ -526,13 +574,32 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 record = db.org_api_keys.find_one({"serviceops_company_id": f"tenant-{name}", "revoked_at": None})
                 assert record["id"] == managed["key_id"]
                 assert record["key_hash"] == hashlib.sha256(keys[name].encode()).hexdigest()
-                assert record["allowed_capabilities"] == [COORD] and record["scopes"] == ["plugins:execute"]
+                assert record["allowed_capabilities"] == [COORD, ADDRESS] and record["scopes"] == ["plugins:execute"]
                 assert record["org_id"] not in (ORG_A, ORG_B)
                 orgs.append(record["org_id"])
                 assert so.post(connect, headers=headers(name), json=tenant_options).status_code == 204
                 assert managed_key(name)["key_id"] == managed["key_id"]
                 assert db.org_api_keys.count_documents({"serviceops_company_id": f"tenant-{name}"}) == 1
-                assert "connected" in so.get(SO + "/api/v1/modules", headers=headers(name)).text
+                ro_module = next(m for m in so.get(SO + "/api/v1/modules", headers=headers(name)).json()
+                                 if m["id"] == "ro")
+                assert ro_module["state"] == "connected"
+                assert ro_module["options"] == tenant_options["options"]
+                with sqlite3.connect(temp / "serviceops.sqlite") as conn:
+                    saved, = conn.execute("SELECT options FROM module_settings WHERE organization_id=? AND module='ro'",
+                                          (f"tenant-{name}",)).fetchone()
+                expected_depot = DEPOT if name == "a" else KRAKOW_DEPOT
+                assert json.loads(saved)["depot"] == expected_depot
+                for address, code in (("Missing 9999", "RO_ADDRESS_NOT_FOUND"),
+                                      ("Ambiguous 2", "RO_ADDRESS_AMBIGUOUS")):
+                    invalid = so.post(connect, headers=headers(name),
+                                      json={"options": {**tenant_options["options"], "depot_address": address}})
+                    assert invalid.status_code == 422 and invalid.json()["code"] == code
+                    assert managed_key(name)["key_id"] == managed["key_id"]
+                persisted = next(m for m in so.get(SO + "/api/v1/modules", headers=headers(name)).json()
+                                 if m["id"] == "ro")
+                assert persisted["state"] == "connected" and persisted["options"] == tenant_options["options"]
+                assert edge.post(resolve, json=tenant_options["options"],
+                                 headers={"X-API-Key": keys[name], "Origin": "https://example.invalid"}).status_code == 403
                 print("SO_RO_PHASE=PROBE", flush=True)
                 probe = so.post(SO + "/api/v1/modules/ro/test", headers=headers(name))
                 assert probe.status_code == 200 and probe.json()["ok"] is True
@@ -548,6 +615,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert keys[name] not in so.get(SO + "/api/v1/modules", headers=headers(name)).text
             assert len(set(orgs)) == 2
             assert db.organizations.count_documents({"serviceops_company_id": {"$exists": True}}) == 2
+            print("SO_RO_DEPOT_ADDRESS=PASS", flush=True)
             print("SO_RO_MANAGED_PROVISIONING=PASS", flush=True)
             print("SO_RO_REAL_COORDINATE_CHAIN=PASS", flush=True)
 
@@ -581,6 +649,44 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=invalid).status_code == 422
             print("SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS", flush=True)
             print("SO_RO_KRAKOW_FIELD_ADAPTER=PASS", flush=True)
+
+            print("SO_RO_PHASE=POLAND_COVERAGE", flush=True)
+            national = {"options": {"city": "poland", "locality": "Gdańsk", "depot_address": "Testowa 1"}}
+            assert so.post(connect, headers=headers("a"), json=national).status_code == 204
+            assert managed_key("a")["key"] == keys["a"]
+            module = next(m for m in so.get(SO + "/api/v1/modules", headers=headers("a")).json()
+                          if m["id"] == "ro")
+            assert module["options"] == national["options"] and module["state"] == "connected"
+            lookup = {"city": "poland", "depot_address": "7, Nowa Wieś"}
+            assert edge.post(resolve, json=lookup, headers={"X-API-Key": keys["a"]}).json()["detail"]["code"] == "GEOCODER_AMBIGUOUS"
+            lookup["depot_address"] = "7, Nowa Wieś, 32-001"
+            value = edge.post(resolve, json=lookup, headers={"X-API-Key": keys["a"]})
+            assert value.status_code == 200 and value.json()["depot"] == KRAKOW_DEPOT
+            for city in ("kyiv", "berlin"):
+                assert so.post(connect, headers=headers("a"), json={
+                    "options": {"city": city, "depot_address": "Testowa 1"}
+                }).status_code == 422
+            # Actual national graph, two distinct Polish cities. A long cross-city
+            # itinerary can be infeasible under the existing 480-minute shift.
+            national_payload = {"city": "poland", "driver_count": 1,
+                                "depot": {"latitude": 54.3520, "longitude": 18.6466},
+                                "deliveries": [{"id": "job", "latitude": 54.3525, "longitude": 18.6469}],
+                                "time_limit_seconds": 1}
+            national_route = edge.post(EDGE + "/api/v1/customer-routes/solve",
+                                       json=national_payload, headers={"X-API-Key": keys["a"]})
+            assert national_route.status_code == 200
+            assert national_route.json()["city"] == "poland"
+            assert national_route.json()["graph_id"].startswith("osrm-private/poland/mld/")
+            assert_result(national_route.json())
+            national_payload["depot"], national_payload["deliveries"] = DEPOT, [{"id": "job", **STOP}]
+            national_route = edge.post(EDGE + "/api/v1/customer-routes/solve",
+                                       json=national_payload, headers={"X-API-Key": keys["a"]})
+            assert national_route.status_code == 200
+            assert national_route.json()["graph_id"].startswith("osrm-private/poland/mld/")
+            assert_result(national_route.json())
+            # Restore legacy fixtures for the pre-existing lifecycle regression.
+            assert so.post(connect, headers=headers("a"), json=options).status_code == 204
+            print("SO_RO_POLAND_NATIONAL_GRAPH=PASS", flush=True)
 
             print("SO_RO_PHASE=DENIALS", flush=True)
             foreign = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("a"),

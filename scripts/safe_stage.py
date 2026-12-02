@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ALLOWED = {
@@ -23,8 +24,56 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
-    "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "serviceops-ro-regression", "serviceops-ro-field-regression",
+    "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready",
+    "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
 }
+
+_OSM_PROGRESS = re.compile(
+    r"^(?:#\d+ \d+(?:\.\d+)? )?"
+    r"(QDIP_OSM_(?:DOWNLOAD_START|INDEX_START|INDEX_PASS)="
+    r"(?:warsaw|berlin|kyiv|krakow|poland)|"
+    r"QDIP_OSM_TRANSFER=(?:warsaw|berlin|kyiv|krakow|poland)"
+    r" attempt=[0-9]{1,2} bytes=[0-9]{1,12} curl=[0-9]{1,3} http=[0-9]{3}|"
+    r"QDIP_OSM_VERIFIED=(?:warsaw|berlin|kyiv|krakow|poland) bytes=[0-9]{1,12}|"
+    r"QDIP_OSM_CHECKSUM_ATTEMPT=(?:warsaw|berlin|kyiv|krakow|poland)"
+    r" attempt=[0-9]{1,2} curl=[0-9]{1,3} http=[0-9]{3}|"
+    r"QDIP_OSM_CHECKSUM_ERROR=(?:warsaw|berlin|kyiv|krakow|poland) curl=[0-9]{1,3})$"
+)
+
+
+def run_geocoder_build(command: list[str], cwd: str, path: Path, timeout: int) -> int:
+    """Keep raw build logs private; emit only complete allowlisted progress lines."""
+    deadline = time.monotonic() + timeout
+    with path.open("wb") as log, subprocess.Popen(
+        command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+        env=os.environ.copy(),
+    ) as process, path.open("r", encoding="utf-8", errors="replace") as reader:
+        def drain() -> None:
+            while True:
+                offset = reader.tell()
+                line = reader.readline()
+                if not line.endswith("\n"):
+                    reader.seek(offset)
+                    return
+                match = _OSM_PROGRESS.fullmatch(line.rstrip("\r\n"))
+                if match:
+                    print(match.group(1), flush=True)
+
+        while process.poll() is None:
+            drain()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                drain()
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                process.wait(timeout=min(10, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+        drain()
+        return process.returncode
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -37,7 +86,9 @@ def main() -> int:
     command = args.command
     if command[:1] == ["--"]:
         command = command[1:]
-    if not command or args.timeout < 1 or args.timeout > 1800:
+    # Country-scale offline imports need a larger bounded budget than city fixtures.
+    max_timeout = 5400 if args.stage in {"ro-national-graph", "ro-national-geocoder", "ro-geocoder-download"} else 1800
+    if not command or args.timeout < 1 or args.timeout > max_timeout:
         return 2
     temp = os.environ.get("RUNNER_TEMP")
     if not temp or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -45,17 +96,21 @@ def main() -> int:
         return 2
     path = Path(temp) / f"qdip-{args.stage}.log"
     try:
-        with path.open("wb") as log:
-            completed = subprocess.run(
-                command,
-                cwd=args.cwd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=args.timeout,
-                check=False,
-                env=os.environ.copy(),
-            )
-        status = "PASS" if completed.returncode == 0 else "FAIL"
+        if args.stage in {"ro-national-geocoder", "ro-geocoder-download"}:
+            returncode = run_geocoder_build(command, args.cwd, path, args.timeout)
+        else:
+            with path.open("wb") as log:
+                completed = subprocess.run(
+                    command,
+                    cwd=args.cwd,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=args.timeout,
+                    check=False,
+                    env=os.environ.copy(),
+                )
+            returncode = completed.returncode
+        status = "PASS" if returncode == 0 else "FAIL"
     except subprocess.TimeoutExpired:
         status = "TIMEOUT"
     except (OSError, ValueError):
@@ -126,6 +181,46 @@ def main() -> int:
     # Separate sanitized phase ledger for final TEST_FAIL vs INFRA_FAIL status.
     with (Path(temp) / "qdip-stage-results.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps({"stage": args.stage, "status": status}) + chr(10))
+    if args.stage in {"ro-ingress-image", "ro-road-graph", "ro-national-graph",
+                      "ro-national-geocoder", "ro-geocoder-download", "ro-depot-worker-regression"} and status != "PASS" and path.exists():
+        # Fixed diagnostic categories only. No private code, paths, raw logs or secrets.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        categories = (
+            (r"sha256sum: WARNING|\.whl: FAILED|checksum mismatch", "ARTIFACT_DIGEST"),
+            (r"InvalidWheel|invalid wheel|BadZipFile", "ARTIFACT_FORMAT"),
+            (r"ERROR: Cannot install|ResolutionImpossible|No matching distribution", "DEPENDENCIES"),
+            (r"Found [1-9][0-9]* errors?\.", "LINT"),
+            (r"FAILED .*::test_ready_probes_real_worker_and_auth_store_without_exposing_inputs", "GRAPH_READINESS_TEST"),
+            (r"FAILED .*::test_new_wheel_and_legacy_serialization", "SDK_VERSION_TEST"),
+            (r"FAILED .*::test_depot_resolution_requires_address_scope_and_preserves_tenant", "DEPOT_AUTH_TEST"),
+            (r"FAILED .*::test_country_lookup|FAILED .*::test_national_depot_beyond_warsaw_radius", "NATIONAL_LOOKUP_TEST"),
+            (r"FAILED .*::test_", "PYTEST_ASSERTION"),
+            (r"ERROR collecting|ImportError|ModuleNotFoundError", "IMPORT"),
+            (r"no space left on device", "DISK"),
+            (r"exit code: 137|Killed|Cannot allocate memory|bad_alloc", "MEMORY"),
+            (r"curl: \([0-9]+\)|QDIP_OSM_CHECKSUM_ERROR=|OSM_TRANSFER_(?:STALLED|FATAL|ATTEMPTS_EXHAUSTED)", "DATA_DOWNLOAD"),
+        )
+        observed = [code for pattern, code in categories if re.search(pattern, source, re.I)]
+        # Numeric curl evidence only; never output the URL, headers or raw logs.
+        curl_codes = re.findall(r"curl: \(([0-9]{1,3})\)", source)
+        http_codes = re.findall(r"requested URL returned error: ([1-5][0-9]{2})\b", source)
+        if curl_codes:
+            print("QDIP_RO_CURL_CODES=" + ",".join(sorted(set(curl_codes))))
+        if http_codes:
+            print("QDIP_RO_HTTP_CODES=" + ",".join(sorted(set(http_codes))))
+        if status == "TIMEOUT":
+            observed.append("TIMEOUT")
+        print("QDIP_RO_FAILURE_CATEGORY=" + (",".join(observed) if observed else "UNKNOWN"))
+    if args.stage == "ro-national-geocoder" and status == "PASS":
+        source = path.read_text(encoding="utf-8", errors="replace")
+        # Only aggregate counts from the real index qualification may leave the runner.
+        markers = re.findall(r"\{\x27marker\x27: \x27QDIP_POLAND_GEOCODER_INDEX_PASS\x27, \x27indexed_points\x27: ([0-9]{1,10}), \x27indexed_localities\x27: ([0-9]{1,8}), \x27self_lookup_sample\x27: ([0-9]{1,4}), \x27actual_customer_coverage_measured\x27: False\}", source)
+        if len(markers) != 1 or any(int(v) < limit for v, limit in zip(markers[0], (100000, 1000, 100))):
+            status = "FAIL"
+        else:
+            points, localities, sample = markers[0]
+            print("QDIP_POLAND_GEOCODER_INDEX_PASS")
+            print(f"QDIP_POLAND_GEOCODER_POINTS={points} LOCALITIES={localities} SAMPLE={sample}")
     if args.stage == "core-quality" and status != "PASS" and path.exists():
         # Core's canonical quality entrypoint prints only the selected command
         # before running it. Public evidence may name its fixed category, never
@@ -274,7 +369,7 @@ def main() -> int:
             else:
                 print("SO_RO_STARTUP=PASS")
         else:
-            markers = ("SO_RO_OPERATOR_BOOTSTRAP=PASS", "SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
+            markers = ("SO_RO_OPERATOR_BOOTSTRAP=PASS", "SO_RO_DEPOT_ADDRESS=PASS", "SO_RO_POLAND_NATIONAL_GRAPH=PASS", "SO_RO_MANAGED_PROVISIONING=PASS", "SO_RO_MANAGED_REVOKE_ROTATE=PASS",
                        "SO_RO_REAL_COORDINATE_CHAIN=PASS", "SO_RO_TENANT_AND_EDGE_DENIALS=PASS",
                        "RO_FIELD_SERVICE_REAL_GRAPH=PASS", "SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS",
                        "SO_RO_KRAKOW_FIELD_ADAPTER=PASS", "SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS",
