@@ -23,7 +23,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
-    "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e",
+    "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready", "ro-release-assembly-regression",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
@@ -124,6 +124,14 @@ def main() -> int:
                 Path(args.output).write_bytes(path.read_bytes())
         except OSError:
             status = "INFRA_FAIL"
+    if args.stage == "rr-stateless-e2e" and path.exists():
+        source = path.read_text(encoding="utf-8", errors="replace")
+        for marker in ("SCHEDULING", "ECONOMIC", "SCENARIO", "DENIALS", "RESTART_REPLAY"):
+            evidence = f"RR_STATELESS_{marker}=PASS"
+            if source.splitlines().count(evidence) == 1:
+                print(evidence)
+            elif status == "PASS":
+                status = "FAIL"
     if args.stage == "serviceops-rr-e2e" and path.exists():
         source = path.read_text(encoding="utf-8", errors="replace")
         for line in source.splitlines():

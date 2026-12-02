@@ -601,3 +601,66 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops:${{ github.workspace }}/rr
         run: |
           python suite/scripts/safe_stage.py --timeout 300 serviceops-rr-e2e -- python suite/scripts/serviceops_rr_e2e.py backend rr
+
+  rr-sdk03-stateless:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/175-rr-sdk03-stateless'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rr_ci
+          POSTGRES_PASSWORD: rr_ci_ephemeral_only
+          POSTGRES_DB: rr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rr_ci -d rr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          ref: 875f70cf9a860fe415549c66f73d975f340ca0dd
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: backend
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-rr
+          ref: d45634d39aba63ae08c8b87841b24ce7e0c57bfb
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: rr
+          persist-credentials: false
+      - name: Record exact source SHAs
+        run: |
+          for repo in backend rr suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install existing product packages
+        run: |
+          python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
+          python suite/scripts/safe_stage.py --timeout 180 --cwd rr rr-serviceops-install -- python -m pip install -r requirements-dev.txt
+      - name: Start existing disposable native Mongo
+        run: |
+          bash suite/scripts/install_mongo_native.sh
+          bash suite/scripts/start_mongo_native.sh
+      - name: Real stateless RR to Kernel HTTP integration
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/rr
+        run: |
+          python suite/scripts/safe_stage.py --timeout 300 rr-stateless-e2e -- python suite/scripts/rr_stateless_e2e.py backend rr
