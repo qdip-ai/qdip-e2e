@@ -455,7 +455,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ env.RO_POLAND_CONSOLIDATED == '1' && '9a2e2d678fc5243c1c485f7464f62471f737982f' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2' }}
+          ref: ${{ env.RO_POLAND_CONSOLIDATED == '1' && '9725abe508ad64feb5f2c5f0eaa6b9e7f4ef30ac' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false

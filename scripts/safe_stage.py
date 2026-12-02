@@ -348,6 +348,15 @@ def main() -> int:
                 print("SO_RO_OPERATOR_BOOTSTRAP=PASS")
             else:
                 status = "FAIL"
+    if args.stage == "serviceops-ro-field-regression" and status != "PASS" and path.exists():
+        # Emit only allowlisted test names and source line numbers, never private tracebacks.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        cases = re.findall(r"^(?:FAIL|ERROR): (test_(?:physical_graph_identity_respects_logical_city_and_digest|result_rejects_dropped_commitment_and_travel_violation|includes_unselected_commitment_and_duration|missing_window_foreign_order_and_unavailable_worker_fail_closed))\b", source, re.MULTILINE)
+        lines = re.findall(r'File "[^"\n]*test_ro_field_schedule\.py", line ([1-9][0-9]{0,3})\b', source)
+        classes = re.findall(r"^(?:[a-zA-Z0-9_.]+\.)?(AssertionError|CoreError|TypeError|ValueError|NameError|AttributeError|KeyError|ImportError|ModuleNotFoundError):", source, re.MULTILINE)
+        print("SO_RO_FIELD_FAILED_CASES=" + ",".join(sorted(set(cases))))
+        print("SO_RO_FIELD_FAILED_LINES=" + ",".join(sorted(set(lines), key=int)))
+        print("SO_RO_FIELD_ERROR_CLASSES=" + ",".join(sorted(set(classes))))
     if args.stage in {"serviceops-ro-startup", "serviceops-ro-e2e"} and path.exists():
         # Fixed labels and public test line only; never output private logs.
         source = path.read_text(encoding="utf-8", errors="replace")
