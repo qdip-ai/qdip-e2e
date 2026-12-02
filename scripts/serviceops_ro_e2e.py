@@ -42,6 +42,7 @@ PROVISION = "/api/v1/private-resource-access/applications/serviceops/ro-credenti
 PROVISION_CAP = "serviceops.ro.connection.v1"
 MONGO = "mongodb://127.0.0.1:27019/qdip_ro_so_e2e"
 NETWORK = "qdip-ro-so-e2e"
+POLAND_CONSOLIDATED = os.environ.get("RO_POLAND_CONSOLIDATED") == "1"
 CONTAINERS = ("qdip-ro-edge-test", "qdip-ro-ingress-test", "qdip-ro-worker-test",
               "qdip-ro-osrm-test", "qdip-ro-mongo-test", "qdip-ro-provisioner-test", "qdip-ro-osrm-krakow-test", "qdip-ro-geocoder-test", "qdip-ro-osrm-poland-test")
 DEPOT = {"latitude": 52.2297, "longitude": 21.0122}
@@ -165,6 +166,8 @@ def assert_result(result: dict) -> None:
     assert result["unassigned_stop_ids"] == []
     assert len(result["routes"]) == 1 and len(result["routes"][0]["stops"]) == 1
     assert len(result["graph_id"].rsplit("/", 1)[-1]) == 64
+    if POLAND_CONSOLIDATED:
+        assert result["graph_id"].startswith("osrm-private/poland/mld/")
 
 
 def create_identity_fixture(temp: Path):
@@ -476,10 +479,16 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         mongo.close()
         return
     print("SO_RO_PHASE=MONGO_SEEDED", flush=True)
-    start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
-        "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
-    start(CONTAINERS[6], "ro-osrm-krakow", "qdip-ro-osrm-krakow-e2e", env={
-        "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+    city_providers = {}
+    if not POLAND_CONSOLIDATED:
+        start(CONTAINERS[3], "ro-osrm", "qdip-ro-osrm-e2e", env={
+            "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+        start(CONTAINERS[6], "ro-osrm-krakow", "qdip-ro-osrm-krakow-e2e", env={
+            "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
+        city_providers = {
+            "QDIP_ROUTE_OSRM_WARSAW": "http://ro-osrm:5000",
+            "QDIP_ROUTE_OSRM_KRAKOW": "http://ro-osrm-krakow:5000",
+        }
     start(CONTAINERS[8], "ro-osrm-poland", "qdip-ro-osrm-poland-e2e", env={
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     fixture_db = temp / "geocoder.sqlite"
@@ -496,13 +505,14 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         "QDIP_ROUTE_GEOCODER_URL": "http://ro-geocoder.railway.internal:8080",
         "QDIP_ROUTE_GEOCODER_TOKEN": geocoder_token,
         "QDIP_RO_PRIVATE_HMAC_SECRET": signing,
-        "QDIP_ROUTE_OSRM_WARSAW": "http://ro-osrm:5000",
-        "QDIP_ROUTE_OSRM_KRAKOW": "http://ro-osrm-krakow:5000",
+        **city_providers,
         "QDIP_ROUTE_OSRM_POLAND": "http://ro-osrm-poland:5000",
         "QDIP_ROUTE_OSRM_GRAPH_ATTESTATION_TOKEN": attestation})
     wait_container_http(CONTAINERS[2], "http://127.0.0.1:8080/health/ready")
-    wait_container_http(CONTAINERS[2], "http://ro-osrm:5000/nearest/v1/driving/21.0122,52.2297")
-    wait_container_http(CONTAINERS[2], "http://ro-osrm-krakow:5000/nearest/v1/driving/19.9450,50.0647")
+    warsaw_provider = "ro-osrm-poland" if POLAND_CONSOLIDATED else "ro-osrm"
+    krakow_provider = "ro-osrm-poland" if POLAND_CONSOLIDATED else "ro-osrm-krakow"
+    wait_container_http(CONTAINERS[2], f"http://{warsaw_provider}:5000/nearest/v1/driving/21.0122,52.2297")
+    wait_container_http(CONTAINERS[2], f"http://{krakow_provider}:5000/nearest/v1/driving/19.9450,50.0647")
     wait_container_http(CONTAINERS[2], "http://ro-osrm-poland:5000/nearest/v1/driving/18.6466,54.3520")
     print("SO_RO_PHASE=ROAD_READY", flush=True)
     start(CONTAINERS[1], "ro-sdk-ingress.railway.internal", "qdip-ro-ingress-e2e", env={
@@ -634,6 +644,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert value["result"]["status"] == "FEASIBLE"
                 assert value["result"]["distance_basis"] == "OSRM_DRIVING_STREET_NETWORK"
                 assert value["result"]["field_schedule_version"] == "field-service.v1"
+                if POLAND_CONSOLIDATED:
+                    assert value["result"]["graph_id"].startswith("osrm-private/poland/mld/")
                 assert value["result"]["city"] == ("warsaw" if name == "a" else "krakow")
                 assert set(value["aliases"].values()) == {f"order-{name}", f"fixed-{name}"}
                 assert set(value["worker_aliases"].values()) == {f"worker-{name}"}
@@ -649,6 +661,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers(name), json=invalid).status_code == 422
             print("SO_RO_FIELD_ADAPTER_REAL_GRAPH=PASS", flush=True)
             print("SO_RO_KRAKOW_FIELD_ADAPTER=PASS", flush=True)
+            if POLAND_CONSOLIDATED:
+                print("SO_RO_POLISH_CITY_ALIASES=PASS", flush=True)
 
             print("SO_RO_PHASE=POLAND_COVERAGE", flush=True)
             national = {"options": {"city": "poland", "locality": "Gdańsk", "depot_address": "Testowa 1"}}
