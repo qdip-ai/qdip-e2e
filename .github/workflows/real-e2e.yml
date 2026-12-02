@@ -595,10 +595,7 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test -- --run src/dashboard/Plugins.test.tsx src/feedback/capture.test.ts && npm run build"
       - name: Build actual standalone RR web ingress
         run: |
-          cd rr/web
-          npx --yes pnpm@10.22.0 install --frozen-lockfile
-          npx --yes pnpm@10.22.0 exec vitest run src/lib/rr-serviceops-rewrites.vitest.test.ts
-          npx --yes pnpm@10.22.0 exec next build
+          python suite/scripts/safe_stage.py --timeout 300 --cwd rr/web rr-serviceops-web-build -- bash -c "npx --yes pnpm@10.22.0 install --frozen-lockfile && npx --yes pnpm@10.22.0 exec vitest run src/lib/rr-serviceops-rewrites.vitest.test.ts && npx --yes pnpm@10.22.0 exec next build"
       - name: Start existing disposable native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
