@@ -556,7 +556,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 54c51d6d173f1c64cf43e5c39733cf79cdebc390
+          ref: 60094c0a2f877181eeea828d8a6dfe46fd1eb11f
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -583,8 +583,8 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 180 --cwd rr rr-serviceops-install -- python -m pip install -r requirements-dev.txt
       - name: Scoped ServiceOps regressions and build
         run: |
-          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops serviceops-rr-regression -- python -m unittest -v tests.test_inventory tests.test_material_import tests.test_rr_material_plan tests.test_serviceops_app.ModuleTests tests.test_serviceops_app.RRArtifactTests
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm run build"
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops serviceops-rr-regression -- python -m unittest -v tests.test_inventory tests.test_material_import tests.test_rr_material_plan tests.test_serviceops_app.ModuleTests tests.test_serviceops_app.RRArtifactTests tests.test_feedback_reporting
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test -- --run src/dashboard/Plugins.test.tsx src/feedback/capture.test.ts && npm run build"
       - name: Start existing disposable native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
