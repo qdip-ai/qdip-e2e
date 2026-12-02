@@ -3,7 +3,7 @@ run-name: QDIP E2E ${{ github.event.client_payload.backend_sha || inputs.backend
 
 on:
   push:
-    branches: ['fix/rr-sdk-admission-syspath', 'test/167-ro-base-address']
+    branches: ['fix/rr-sdk-admission-syspath', 'test/167-ro-base-address', 'test/177-rr-web-ingress']
   pull_request:
     branches: [main]
     paths:
@@ -67,7 +67,7 @@ concurrency:
 
 jobs:
   integration:
-    if: github.event.repository.private == false && github.event_name != 'pull_request' && github.ref != 'refs/heads/test/167-ro-base-address' && inputs.rr_contract_mode != 'serviceops-customer-mcp' && inputs.rr_contract_mode != 'ro-data-preparation' && inputs.rr_contract_mode != 'serviceops-ro-sdk03'
+    if: github.event.repository.private == false && github.event_name != 'pull_request' && github.ref != 'refs/heads/test/167-ro-base-address' && github.ref != 'refs/heads/test/177-rr-web-ingress' && inputs.rr_contract_mode != 'serviceops-customer-mcp' && inputs.rr_contract_mode != 'ro-data-preparation' && inputs.rr_contract_mode != 'serviceops-ro-sdk03'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -527,9 +527,10 @@ jobs:
   serviceops-rr:
     if: >-
       github.event.repository.private == false &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.head_ref == 'test/170-serviceops-rr' || github.head_ref == 'test/177-rr-web-ingress')
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.head_ref == 'test/170-serviceops-rr' || github.head_ref == 'test/177-rr-web-ingress')) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/test/177-rr-web-ingress'))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:
