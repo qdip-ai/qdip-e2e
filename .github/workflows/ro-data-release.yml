@@ -1,0 +1,45 @@
+name: Publish qualified RO public data
+on:
+  push:
+    branches: ['fix/undefined-ro-data-release']
+    paths:
+      - '.github/workflows/ro-data-release.yml'
+      - 'scripts/ro_data_release.py'
+      - 'tests/test_ro_data_release.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'qdip-ai/qdip-e2e' && github.event.repository.private == false && (github.ref == 'refs/heads/fix/undefined-ro-data-release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [poland, geocoder]
+    concurrency:
+      group: ro-public-data-${{ matrix.kind }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify data-only export and integrity boundaries
+        run: python -m unittest discover -s tests -p test_ro_data_release.py
+      - name: Authenticate read-only to qualified data registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish checked data-only release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/ro_data_release.py --kind "${{ matrix.kind }}"

@@ -24,3 +24,17 @@ On the existing pre-merge branch, an explicit commit message [ro-data-prepare]
 also triggers the separate preparation lane. Other pushes never trigger data imports.
 The geocoder download resumes partial transfers, verifies the provider checksum and
 publishes bounded region/byte/HTTP progress only. Existing graph keys are unchanged.
+
+## Production provider release assembly
+
+Railway cannot pull a private data-only GHCR image without registry credentials.
+The qualified national graph and geocoder data are also exported from their exact
+OCI digests into public GitHub Release assets (ODbL attribution, no application
+code or customer data). The release workflow validates its data-only payload,
+checks graph provenance and publishes the checksum manifest only with a complete
+release. Production uses static assembly Dockerfiles which verify the pinned
+manifest SHA-256, every archive part and allowlisted archive entries before
+copying the data into the unchanged provider runtime. No source download or
+index/graph regeneration is part of production assembly. The normal RO E2E uses
+the exact production assembly Dockerfiles for these two providers, and retains
+the private registry path for the existing city graphs.
