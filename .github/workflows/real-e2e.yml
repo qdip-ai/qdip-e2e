@@ -7,6 +7,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'scripts/serviceops_rr_e2e.py'
       - 'scripts/serviceops_ro_e2e.py'
       - 'scripts/serviceops_mcp_e2e.py'
       - 'scripts/serviceops_mcp_e2e.mjs'
@@ -521,3 +522,82 @@ jobs:
       - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
         run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend
 
+
+
+  serviceops-rr:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/170-serviceops-rr'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rr_ci
+          POSTGRES_PASSWORD: rr_ci_ephemeral_only
+          POSTGRES_DB: rr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rr_ci -d rr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          ref: 838b8f7c0b81a5fde1b56448a53f9fb1c7b113a3
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: backend
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-serviceops
+          ref: 60094c0a2f877181eeea828d8a6dfe46fd1eb11f
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: serviceops
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-rr
+          ref: 3e2f134d154e3b2ef27fa963d34c523350509699
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: rr
+          persist-credentials: false
+      - name: Record exact source SHAs
+        run: |
+          for repo in backend serviceops rr suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Install existing product packages
+        run: |
+          python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install '.[test]'
+          python suite/scripts/safe_stage.py --timeout 180 --cwd rr rr-serviceops-install -- python -m pip install -r requirements-dev.txt
+      - name: Scoped ServiceOps regressions and build
+        run: |
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops serviceops-rr-regression -- python -m unittest -v tests.test_inventory tests.test_material_import tests.test_rr_material_plan tests.test_serviceops_app.ModuleTests tests.test_serviceops_app.RRArtifactTests tests.test_feedback_reporting
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test -- --run src/dashboard/Plugins.test.tsx src/feedback/capture.test.ts && npm run build"
+      - name: Start existing disposable native Mongo
+        run: |
+          bash suite/scripts/install_mongo_native.sh
+          bash suite/scripts/start_mongo_native.sh
+      - name: Real SO RR Core HTTP integration
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops:${{ github.workspace }}/rr
+        run: |
+          python suite/scripts/safe_stage.py --timeout 300 serviceops-rr-e2e -- python suite/scripts/serviceops_rr_e2e.py backend rr
