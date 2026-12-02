@@ -448,7 +448,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: ${{ env.RO_POLAND_ONLY == '1' && 'e35112fa928ee0a1fecd938738b04326fcc6e0f6' || 'eaa03bef8f8a6fa31fabc64c2450e8c6836c378f' }}
+          ref: ${{ env.RO_POLAND_ONLY == '1' && '8c47b7227569132e1c20347f20a4e7953b4bee40' || 'eaa03bef8f8a6fa31fabc64c2450e8c6836c378f' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
