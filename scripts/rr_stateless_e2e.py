@@ -17,6 +17,8 @@ import certifi
 import httpx
 from pymongo import MongoClient
 
+from app.plugins.registration_catalog import registration_digest, remote_catalog_id
+
 from serviceops_rr_e2e import PG, RR, migrate
 from serviceops_ro_e2e import CORE, ORG_A, ORG_B, create_identity_fixture, wait_http, stop_serviceops
 from rr_service_e2e import _assertion, _economic_source, _scheduling_body
@@ -59,10 +61,39 @@ def run(backend: Path, rr: Path, temp: Path) -> None:
                 "environment": "production", "created_at": created, "created_by": "fixture",
                 "expires_at": None, "last_used_at": None,
             })
-        bindings = json.dumps([
-            [ORG_A, "rr-scheduling", "qdip-rr", SCHED, "1"],
-            [ORG_A, "rr-economic", "qdip-rr", ECON, "1"],
-        ])
+        # Reuse the production registry contract; no stateless ID allowlist.
+        declaration = {
+            "application_id": "readiness-recovery", "version": "1",
+            "organization_id": ORG_A, "plugin_id": "qdip-rr",
+            "plugin_version": "1.0.0", "launch_url": "https://rr.qdip.ai",
+            "capabilities": {SCHED: "1", ECON: "1"},
+        }
+        binding = {"kind": "sdk-plugin", "organization_id": ORG_A,
+                   "plugin_id": "qdip-rr", "plugin_version": "1.0.0"}
+        db.application_publications.insert_one({
+            "_id": declaration["application_id"], "status": "published",
+            "version": declaration["version"], "runtime_binding": binding,
+            "launch_url": declaration["launch_url"],
+            "required_capabilities": [
+                {"plugin_id": "qdip-rr", "plugin_version": "1.0.0",
+                 "capability_id": cap, "capability_version": "1"}
+                for cap in sorted((SCHED, ECON))
+            ],
+        })
+        registration = {
+            "kind": "remote", "tenant_id": ORG_A, "plugin_id": "qdip-rr",
+            "worker_key_id": "historical-review-only", "version": "1.0.0",
+            "capabilities": declaration["capabilities"], "capability_contracts": {},
+        }
+        digest = registration_digest(registration)
+        catalog_id = remote_catalog_id(ORG_A, "qdip-rr")
+        db.plugin_publications.insert_one({
+            "_id": catalog_id, "registration": registration,
+            "security": {"state": "approved",
+                         "approval_source": "trusted_first_party_manual",
+                         "approved_manifest_sha256": digest},
+        })
+        assert "REMOTE_STATELESS_BINDINGS" not in os.environ
 
         def launch(cwd, target, port, **env):
             args = [sys.executable, "-m", "uvicorn", target, "--host", "127.0.0.1",
@@ -74,7 +105,8 @@ def run(backend: Path, rr: Path, temp: Path) -> None:
             return p
 
         core = launch(backend, "app.main:app", 18445, API_KEY=platform, MONGODB_URL=MONGO,
-                      REMOTE_STATELESS_BINDINGS=bindings, DIP_RATE_LIMIT_WRITE="300",
+                      QDIP_APPLICATIONS_JSON=json.dumps([declaration]),
+                      QDIP_TRUSTED_REMOTE_MANIFESTS=digest, DIP_RATE_LIMIT_WRITE="300",
                       DIP_RATE_LIMIT_READ="300")
         op_hash = hashlib.sha256(operator.encode()).hexdigest()
         def credentials(scope):
@@ -139,9 +171,31 @@ def run(backend: Path, rr: Path, temp: Path) -> None:
             url = CORE + "/api/v1/remote-plugins/" + SCHED + "/invoke-spec"
             for key in (foreign, economic):
                 assert client.post(url, json=request, headers={"x-api-key": key}).status_code == 403
+            for collection, selector, field, denied_value, restored in (
+                (db.application_publications, {"_id": "readiness-recovery"},
+                 "status", "unpublished", "published"),
+                (db.plugin_publications, {"_id": catalog_id},
+                 "security.state", "revoked", "approved"),
+            ):
+                assert collection.update_one(selector, {"$set": {field: denied_value}}).matched_count == 1
+                assert client.post(url, json=request, headers={"x-api-key": scheduling}).status_code == 403
+                assert collection.update_one(selector, {"$set": {field: restored}}).matched_count == 1
             db.org_api_keys.update_one({"id": "rr-scheduling"}, {"$set": {"revoked_at": created}})
             # Resolver revocation is rechecked on every invocation, not a worker lease.
             assert client.post(url, json=request, headers={"x-api-key": scheduling}).status_code in (401, 403)
+            # Rotate within the existing registry, without changing Gateway configuration.
+            rotated = secrets.token_hex(32)
+            rotated_row = db.org_api_keys.find_one({"id": "rr-scheduling"})
+            assert rotated_row is not None
+            rotated_row.pop("_id")
+            rotated_row.update(id="rr-scheduling-rotated", name="rr-scheduling-rotated",
+                               revoked_at=None, last_used_at=None,
+                               key_hash=hashlib.sha256(rotated.encode()).hexdigest(),
+                               key_prefix=rotated[:12])
+            db.org_api_keys.insert_one(rotated_row)
+            accepted = client.post(url, json=request, headers={"x-api-key": rotated})
+            assert accepted.status_code == 200
+            assert accepted.json()["execution_result"]["backend_status"] == "OPTIMAL"
             print("RR_STATELESS_DENIALS=PASS", flush=True)
             stop_serviceops(service)
             children.remove(service)

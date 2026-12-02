@@ -616,7 +616,7 @@ jobs:
       github.event.repository.private == false &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/175-rr-sdk03-stateless'
+      github.head_ref == 'test/181-rr-stateless-registry'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:
@@ -643,14 +643,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: ab28cef8d64abe109eeefd666d9154feb9ab4b57
+          ref: 81d479007e86e694b5c332a8fd2a108c43f67f00
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-rr
-          ref: d45634d39aba63ae08c8b87841b24ce7e0c57bfb
+          ref: 179fede196e74d9118a0b4ac5059b0ab986b04e9
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: rr
           persist-credentials: false
