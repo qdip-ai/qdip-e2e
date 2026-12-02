@@ -23,7 +23,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
-    "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e",
+    "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e", "rr-serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready", "ro-release-assembly-regression",
     "serviceops-ro-startup", "ro-provisioner-image", "ro-provisioner-bootstrap", "ro-depot-worker-regression", "serviceops-ro-regression", "serviceops-ro-field-regression",
@@ -135,8 +135,11 @@ def main() -> int:
     if args.stage == "serviceops-rr-e2e" and path.exists():
         source = path.read_text(encoding="utf-8", errors="replace")
         for line in source.splitlines():
-            if re.fullmatch(r"SO_RR_(?:KEYS|OBSERVED_HISTORY|PORTFOLIO|REVOCATION)=PASS|SO_RR_FAILURE_LINE=[0-9]{1,5}|SO_RR_FAILURE_TYPE=[A-Za-z_][A-Za-z0-9_]{0,80}|SO_RR_HTTP_FAILURE=[0-9]{1,5}:[1-5][0-9]{2}:[1-5][0-9]{2}|SO_RR_ERROR_CODE=[A-Za-z0-9_]{1,80}", line):
+            if re.fullmatch(r"SO_RR_(?:ACTUAL_WEB_INGRESS|KEYS|OBSERVED_HISTORY|PORTFOLIO|REVOCATION)=PASS|SO_RR_FAILURE_LINE=[0-9]{1,5}|SO_RR_FAILURE_TYPE=[A-Za-z_][A-Za-z0-9_]{0,80}|SO_RR_HTTP_FAILURE=[0-9]{1,5}:[1-5][0-9]{2}:[1-5][0-9]{2}|SO_RR_ERROR_CODE=[A-Za-z0-9_]{1,80}", line):
                 print(line)
+        if status == "PASS" and source.splitlines().count("SO_RR_ACTUAL_WEB_INGRESS=PASS") != 1:
+            status = "FAIL"
+            print("SO_RR_WEB_INGRESS_EVIDENCE=FAIL")
     if args.stage == "mongodb-recovery" and status == "PASS":
         # This specific runner restores only an invented database on a loopback
         # native Mongo replica. Publish bounded numbers/statuses, never the

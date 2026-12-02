@@ -1,9 +1,13 @@
-"""Real SO SQLite -> RR HTTPS -> Core Mongo/Kernel, using invented tenants only."""
+"""Real SO SQLite -> RR TLS edge -> Next web -> RR API -> Core Mongo/Kernel."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import hashlib
+import http.client
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -31,6 +35,8 @@ RR = "https://127.0.0.1:18446"
 MONGO = "mongodb://127.0.0.1:27019/qdip_rr_so_e2e?replicaSet=rrtest&directConnection=true"
 RR_PATH = "/api/v1/readiness-recovery/serviceops/"
 PG = "postgresql://rr_ci:rr_ci_ephemeral_only@127.0.0.1:5432/rr_test"
+RR_WEB_PORT = 18447
+RR_API_PORT = 8001
 
 
 def seed_core(db, provisioner, wrong):
@@ -69,6 +75,45 @@ async def migrate(rr):
         await conn.close()
 
 
+def start_tls_edge(cert, key):
+    """Disposable TLS termination only; preserve actual Next route and caller key."""
+    class Handler(BaseHTTPRequestHandler):
+        def forward(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else None
+            headers = {name: self.headers[name] for name in ("X-API-Key", "Content-Type", "Accept")
+                       if name in self.headers}
+            connection = http.client.HTTPConnection("127.0.0.1", RR_WEB_PORT, timeout=60)
+            try:
+                connection.request(self.command, self.path, body=body, headers=headers)
+                response = connection.getresponse()
+                data = response.read()
+                self.send_response(response.status)
+                for name in ("Content-Type", "Cache-Control", "Content-Encoding"):
+                    value = response.getheader(name)
+                    if value is not None:
+                        self.send_header(name, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            finally:
+                connection.close()
+
+        do_GET = forward
+        do_POST = forward
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 18446), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
 def run(backend, rr, temp):
     cert, tls_key, public, signer = create_identity_fixture(temp)
     # The disposable runner trusts only its synthetic CA in addition to default roots.
@@ -85,6 +130,7 @@ def run(backend, rr, temp):
     seed_core(db, provisioner, wrong)
     fernet = Fernet.generate_key().decode()
     children = []
+    edge = None
 
     def launch(args, cwd, **env):
         process = subprocess.Popen([sys.executable, *args], cwd=cwd,
@@ -103,11 +149,26 @@ def run(backend, rr, temp):
             wait_http(client, CORE+"/health", children[-1])
         rr_read = json.dumps([{"key_sha256": hashlib.sha256(wrong.encode()).hexdigest(),
                               "organization_id":"standalone-fixture","scopes":["decisions:read"]}])
-        launch(["-m","uvicorn","rr_server:create_qa_app","--factory",*tls(18446)], rr,
+        launch(["-m","uvicorn","rr_server:create_qa_app","--factory","--host","127.0.0.1",
+                "--port",str(RR_API_PORT),"--no-access-log"], rr,
                RR_QA_ONLY="1", RAILWAY_ENVIRONMENT_NAME="qa", RR_TEST_POSTGRES_DSN=PG,
                RR_READ_CREDENTIALS_JSON=rr_read, RR_QDIP_GATEWAY_URL=CORE)
-        with httpx.Client(verify=str(ca), timeout=1, trust_env=False) as client:
-            wait_http(client, RR+"/healthz", children[-1])
+        with httpx.Client(timeout=1, trust_env=False) as client:
+            wait_http(client, f"http://127.0.0.1:{RR_API_PORT}/healthz", children[-1])
+        web_dir = rr / "web" / ".next" / "standalone"
+        web = subprocess.Popen(["node", "server.js"], cwd=web_dir,
+                               env={**os.environ, "HOSTNAME":"127.0.0.1", "PORT":str(RR_WEB_PORT),
+                                    "NODE_ENV":"production"})
+        children.append(web)
+        with httpx.Client(timeout=1, trust_env=False) as client:
+            wait_http(client, f"http://127.0.0.1:{RR_WEB_PORT}/healthz", web)
+        edge = start_tls_edge(cert, tls_key)
+        with httpx.Client(verify=str(ca), timeout=3, trust_env=False) as client:
+            wait_http(client, RR+"/healthz", web)
+            assert client.get(RR+RR_PATH+"authorization").status_code == 401
+            assert client.get(RR+RR_PATH+"unknown").status_code == 404
+            assert client.get(RR+"/api/v1/readiness-recovery/executions").status_code == 404
+        print("SO_RR_ACTUAL_WEB_INGRESS=PASS",flush=True)
         launch([str(Path(__file__).resolve()), "--serve-so"], Path.cwd(),
                E2E_JWT_PUBLIC=str(public), SERVICEOPS_DB_PATH=str(db_path), SERVICEOPS_OIDC_ISSUER=ISSUER,
                SERVICEOPS_OIDC_AUDIENCE=PROJECT, SERVICEOPS_OIDC_CLIENT_ID="fixture-client",
@@ -224,6 +285,11 @@ def run(backend, rr, temp):
             assert call("GET","/inventory")
             print("SO_RR_REVOCATION=PASS",flush=True)
     finally:
+        if edge is not None:
+            server, thread = edge
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
         for process in reversed(children):
             stop_serviceops(process)
         ca.write_bytes(original_ca)
