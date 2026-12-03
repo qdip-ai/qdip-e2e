@@ -324,7 +324,7 @@ def main() -> int:
         # Only fixed labels from the synthetic independent scenario may leave
         # the private runner. Never print raw logs, exceptions or source.
         source = path.read_text(encoding="utf-8", errors="replace")
-        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY)$", source, re.MULTILINE)
+        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY|PRO_WORKER_TRIAL|PRO_WORKER_EXPIRED_TRIAL|PRO_WORKER_START|PRO_WORKER_BUSINESS|PRO_WORKER_EXPIRED_PRO|PRO_WORKER_OFF|PRO_WORKER_PRO_OFF|PRO_WORKER_PRO|PRO_WORKER_REVOKED)$", source, re.MULTILINE)
         classes = re.findall(r"^SO_MCP_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|OperationalError|CoreError|ConnectError|OTHER)$", source, re.MULTILINE)
         print("SO_MCP_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
         operations = re.findall(r"^SO_MCP_OPERATION=(WORKLOAD_DENIED|WORKLOAD_RETURNED|PREVIEW_DENIED|PREVIEW_RETURNED)$", source, re.MULTILINE)
@@ -363,6 +363,19 @@ def main() -> int:
                 if os.environ.get("SO_MCP_TASK_EXECUTION_E2E") == "1":
                     markers += ("SO_MCP_TASK_AWAITING_ACCEPTANCE=PASS",)
                 if any(source.count(marker) != 1 for marker in markers):
+                    status = "FAIL"
+                else:
+                    for marker in markers:
+                        print(marker)
+            if os.environ.get("SO_MCP_PRO_WORKER_E2E") == "1":
+                markers = ("SO_MCP_PRO_WORKER_TRIAL=PASS", "SO_MCP_PRO_WORKER_EXPIRED_TRIAL=PASS",
+                           "SO_MCP_PRO_WORKER_START=PASS", "SO_MCP_PRO_WORKER_BUSINESS=PASS",
+                           "SO_MCP_PRO_WORKER_EXPIRED_PRO=PASS", "SO_MCP_PRO_WORKER_OFF=PASS",
+                           "SO_MCP_PRO_WORKER_PRO_OFF=PASS",
+                           "SO_MCP_PRO_WORKER_PRO=PASS", "SO_MCP_PRO_WORKER_REVOKED=PASS",
+                           "SERVICEOPS_PRO_WORKER_MCP_E2E=PASS",
+                           "SERVICEOPS_WORKER_LIVE_ZITADEL_AND_MOBILE=NOT_TESTED")
+                if any(source.splitlines().count(marker) != 1 for marker in markers):
                     status = "FAIL"
                 else:
                     for marker in markers:
