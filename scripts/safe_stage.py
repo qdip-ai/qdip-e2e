@@ -23,6 +23,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
+    "serviceops-web-install", "serviceops-web-test",
     "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e", "rr-serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready", "ro-release-assembly-regression",
@@ -407,6 +408,25 @@ def main() -> int:
             else:
                 for marker in markers:
                     print(marker)
+    if args.stage in {"serviceops-web-install", "serviceops-web-test", "serviceops-web-build"} and status == "FAIL" and path.exists():
+        # Emit only fixed error codes and file ordinals; never raw private output.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if args.stage == "serviceops-web-install":
+            codes = re.findall(r"^npm (?:ERR!|error) code (EUSAGE|ERESOLVE|E404|ETARGET|EINTEGRITY|ENOTFOUND|ECONNRESET|ETIMEDOUT|E401|E403|EBADENGINE|EAI_AGAIN)\s*$", source, re.MULTILINE)
+            print("SO_WEB_NPM_ERROR=" + (codes[-1] if codes else "UNKNOWN"))
+        elif args.stage == "serviceops-web-test":
+            files = sorted(p.relative_to(Path(args.cwd)).as_posix() for p in (Path(args.cwd) / "src").rglob("*")
+                           if p.is_file() and re.search(r"\.(?:test|spec)\.[jt]sx?$", p.name))
+            ordinals = {name: i + 1 for i, name in enumerate(files)}
+            findings = set()
+            for match in re.finditer(r"^\s*FAIL\s+(src/[\w./-]+\.(?:test|spec)\.[jt]sx?)", source, re.MULTILINE):
+                if match[1] in ordinals:
+                    findings.add(ordinals[match[1]])
+            print("SO_WEB_TEST_FILE_INDEX_SIZE=" + str(len(files)))
+            print("SO_WEB_FAILED_TEST_ORDINALS=" + ",".join(map(str, sorted(findings))))
+        else:
+            codes = sorted(set(re.findall(r"\berror (TS[0-9]{4,5}):", source)))
+            print("SO_WEB_TYPESCRIPT_CODES=" + (",".join(codes) if codes else "NONE"))
     print(f"QDIP_STAGE_{args.stage.upper().replace('-', '_')}={status}")
     return 0 if status == "PASS" else 1
 
