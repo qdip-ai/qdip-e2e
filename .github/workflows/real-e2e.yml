@@ -348,7 +348,7 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
       - name: Run focused MCP route protocol regressions
         if: github.head_ref == 'test/183-serviceops-mcp-route'
-        run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp mcp-route-regression -- node --test test/serviceops-customer.test.mjs
+        run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp serviceops-mcp-regression -- node --test test/serviceops-customer.test.mjs
       - name: Run focused ServiceOps regressions and build
         run: |
           python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
@@ -496,7 +496,7 @@ jobs:
       - name: Build exact MCP route adapter on existing runner
         if: env.SO_MCP_ROUTE_E2E == '1'
         run: |
-          python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-route-build -- bash -c "npm ci && npm run build"
+          python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
       - name: Login to registry for immutable prepared data
         if: env.RO_POLAND_CONSOLIDATED != '1'
