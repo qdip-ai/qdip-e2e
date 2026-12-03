@@ -372,6 +372,11 @@ def main() -> int:
             else:
                 status = "FAIL"
     if args.stage == "serviceops-mcp-regression" and status != "PASS" and path.exists():
+        if command[0] == "node":
+            source = path.read_text(encoding="utf-8", errors="replace")
+            lines = re.findall(r"serviceops-customer\.test\.mjs:([1-9][0-9]{0,3}):[0-9]+", source)
+            print("SO_MCP_REGRESSION_JS_LINES=" + ",".join(sorted(set(lines), key=int)))
+            print("SO_MCP_REGRESSION_HTTP_429=" + ("YES" if re.search(r"\b429\b", source) else "NO"))
         # Only known test identifiers, source line numbers and fixed status codes.
         source = path.read_text(encoding="utf-8", errors="replace")
         cases = re.findall(r"^(?:FAIL|ERROR): (test_[a-z0-9_]+) \((?:tests\.)?test_mcp_customer\.McpCustomerTests\.", source, re.MULTILINE)
