@@ -1,5 +1,7 @@
 // Copied into the pinned MCP checkout's test directory by the existing runner.
 import assert from 'node:assert/strict';
+import { verify as verifySignature } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createApp } from '../dist/app.js';
@@ -7,6 +9,88 @@ import { loadConfig, requiredAuthorizationScopes } from '../dist/config.js';
 import { validateClaims } from '../dist/auth.js';
 
 const [name, flag, count, audience, provider = "chatgpt"] = process.argv.slice(2);
+if (name === 'pro-worker') {
+  const mode = flag, organization_id = 'tenant-worker';
+  const config = loadConfig(process.env);
+  const token = process.env.E2E_WORKER_BEARER;
+  const key = readFileSync(process.env.E2E_JWT_PUBLIC);
+  const app = createApp(config, {
+    async verifyAccessToken(value) {
+      const [header, payload, signature, extra] = value.split('.');
+      assert(header && payload && signature && !extra);
+      const decode = part => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+      assert.equal(decode(header).alg, 'RS256');
+      assert(verifySignature('RSA-SHA256', Buffer.from(header + '.' + payload), key, Buffer.from(signature, 'base64url')));
+      return {...validateClaims(decode(payload), config), token:value};
+    }
+  });
+  const client = new Client({name:'independent-pro-worker-e2e',version:'1'},
+    {versionNegotiation:{mode:{pin:'2026-07-28'}}});
+  try {
+    await client.connect(new StreamableHTTPClientTransport(config.resource,{
+      requestInit:{headers:{authorization:'Bearer '+token}},
+      fetch:(input, init)=>app.fetch(new Request(input,init))
+    }));
+    const call = (name, args={}) => client.callTool({name,arguments:args});
+    const tool = (operation,args={}) => call('serviceops_worker_'+operation,args);
+    const ok = reply => {
+      assert.notEqual(reply.isError,true);
+      return reply.structuredContent;
+    };
+    const deny = (reply, code) => {
+      assert.equal(reply.isError,true);
+      if (code) assert.equal(reply.structuredContent?.error?.code,code);
+    };
+    const names = new Set((await client.listTools()).tools.map(t=>t.name));
+    for (const operation of ['list_companies','list_tasks','start_task','submit_task'])
+      assert(names.has('serviceops_worker_'+operation));
+    if (mode !== 'allowed') {
+      assert(['non-pro','off','revoked'].includes(mode));
+      assert.deepEqual(ok(await tool('list_companies')),{companies:[]});
+      deny(await tool('list_tasks',{organization_id}),mode === 'non-pro' ? 'WORKER_PRO_REQUIRED' : 'WORKER_MCP_DISABLED');
+      const own = JSON.parse(process.env.E2E_WORKER_OWN_ASSIGNMENT);
+      deny(await tool('start_task',{organization_id,...own,key:'worker-blocked-start-'+mode}),
+        mode === 'non-pro' ? 'WORKER_PRO_REQUIRED' : 'WORKER_MCP_DISABLED');
+    } else {
+      assert.deepEqual(ok(await tool('list_companies')),{companies:[{organization_id}]});
+      const list = ok(await tool('list_tasks',{organization_id}));
+      assert.equal(list.organization_id,organization_id);
+      assert.equal(list.next_offset,null);
+      assert.equal(list.tasks.length,1);
+      const own = list.tasks[0];
+      const reference = JSON.parse(process.env.E2E_WORKER_OWN_ASSIGNMENT);
+      for (const name of Object.keys(reference)) assert.equal(own[name],reference[name]);
+      assert.deepEqual(own.checklist,['inspection']);
+      assert.equal(own.work_note,null);
+      const other = JSON.parse(process.env.E2E_WORKER_OTHER_ASSIGNMENT);
+      deny(await tool('list_tasks',{organization_id:'tenant-b'}));
+      deny(await tool('start_task',{...reference,organization_id:'tenant-b',key:'worker-foreign-start'}));
+      deny(await tool('start_task',{...other,organization_id,key:'worker-other-start'}),'FORBIDDEN');
+      deny(await tool('submit_task',{...other,organization_id,key:'worker-other-submit',checks:['inspection']}),'FORBIDDEN');
+      assert.deepEqual(ok(await call('serviceops_list_companies')),{companies:[]});
+      deny(await call('serviceops_order_details',{organization_id,order_id:own.order_id}));
+      deny(await call('serviceops_order_command',{organization_id,order_id:own.order_id,
+        revision:1,key:'worker-forbidden-accept',command:{action:'accept_task',task_id:own.task_id}}));
+      deny(await call('serviceops_operations',{organization_id,resource:'order_history',entity_id:own.order_id}));
+      const started = ok(await tool('start_task',{...reference,organization_id,key:'worker-start'})).task;
+      assert.equal(started.task_state,'in_progress');
+      assert.equal(started.submitted,false);
+      const submission = {...reference,organization_id,task_revision:started.task_revision};
+      deny(await tool('submit_task',{...submission,key:'worker-incomplete',checks:[]}),'INCOMPLETE_CHECKLIST');
+      const work_note = process.env.E2E_WORKER_NOTE;
+      const submitted = ok(await tool('submit_task',{...submission,key:'worker-submit',checks:['inspection'],work_note})).task;
+      assert.equal(submitted.task_state,'submitted');
+      assert.equal(submitted.submitted,true);
+      assert.equal(submitted.work_note,work_note);
+      assert.deepEqual(ok(await tool('list_tasks',{organization_id})).tasks,[submitted]);
+    }
+  } finally {
+    await client.close();
+    await app.close();
+  }
+  console.log('SO_MCP_PRO_WORKER_' + mode.toUpperCase().replace('-', '_') + '=PASS');
+  process.exit(0);
+}
 if (name === 'metadata') {
   const app = createApp(loadConfig(process.env));
   const server = createServer(async (req, res) => {

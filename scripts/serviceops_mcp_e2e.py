@@ -20,6 +20,7 @@ ISSUER = "https://identity.example.invalid"
 PROJECT, MCP_PROJECT, EXTERNAL_ORG = "202", "100", "456"
 APP, OWNER, CLIENT, AGENT, CLAUDE = "301", "9000", "8000", "123456", "123457"
 SUBJECTS = {"a": "9001", "b": "9002"}
+PRO_OWNER_SUBJECT, PRO_WORKER_SUBJECT = "9010", "9011"
 PLUGIN = "qdip-serviceops"
 CAPABILITY = "serviceops.assignment.propose"
 ORG = "aaaa0000-aaaa-4000-8000-aaaaaaaaaaaa"
@@ -51,6 +52,17 @@ def run_core():
         subject, agent = next(((value, client) for name, value in SUBJECTS.items()
                                for suffix, client in (("", AGENT), ("-claude", CLAUDE))
                                if token == f"fixture-customer-{name}{suffix}-token"), (None, None))
+        if not subject and token.count(".") == 2 and os.environ.get("SO_MCP_PRO_WORKER_E2E") == "1":
+            import jwt
+            try:
+                claims = jwt.decode(token, Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes(),
+                    algorithms=["RS256"], audience=[PROJECT, MCP_PROJECT], issuer=ISSUER,
+                    options={"require": ["iss", "aud", "sub", "iat", "exp"]})
+                if (claims["sub"] == PRO_WORKER_SUBJECT and claims["client_id"] == AGENT
+                        and set(claims["aud"]) == {PROJECT, MCP_PROJECT}):
+                    return httpx.Response(200, json={"active": True, **claims})
+            except (jwt.InvalidTokenError, KeyError, TypeError):
+                pass
         now = int(time.time())
         return httpx.Response(200, json={"active": bool(subject), "sub": subject,
             "iss": ISSUER, "aud": [PROJECT, MCP_PROJECT], "client_id": agent,
@@ -177,7 +189,8 @@ def scenario(core_path, so_path, mcp_path):
         signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         jwt_public.write_bytes(signer.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
-        fixture_budget = "500" if os.environ.get("SO_MCP_TASK_EXECUTION_E2E") == "1" else "300"
+        pro_worker = os.environ.get("SO_MCP_PRO_WORKER_E2E") == "1"
+        fixture_budget = "500" if pro_worker or os.environ.get("SO_MCP_TASK_EXECUTION_E2E") == "1" else "300"
         env = dict(os.environ, E2E_CERT=str(cert), E2E_TLS_KEY=str(tls_key),
             E2E_JWT_PUBLIC=str(jwt_public), SSL_CERT_FILE=str(cert), NODE_EXTRA_CA_CERTS=str(cert),
             # The synthetic matrix compresses multiple companies/providers into seconds.
@@ -251,6 +264,27 @@ def scenario(core_path, so_path, mcp_path):
                         due_at=None, key=f"schedule-{n}")
                     core.confirm_order(owner, order.id, order.revision, key=f"confirm-{n}")
             plans.start_trial(core, "tenant-b", "fixture")
+            if pro_worker:
+                company = "tenant-worker"
+                owner = core.bootstrap(company, "e2e-worker-owner")
+                link_identity(core, issuer=ISSUER, subject=PRO_OWNER_SUBJECT,
+                              organization_id=company, membership_id="e2e-worker-owner")
+                for member in ("e2e-worker-self", "e2e-worker-colleague"):
+                    core.add_member(owner, member, "worker")
+                    core.save_member_profile(owner, member, display_name="Synthetic worker",
+                                             availability={"days": list(range(7))})
+                link_identity(core, issuer=ISSUER, subject=PRO_WORKER_SUBJECT,
+                              organization_id=company, membership_id="e2e-worker-self")
+                core.create_customer(owner, "e2e-worker-client", "Synthetic customer")
+                version = core.publish_workflow(owner, "e2e-worker-flow", 1, {
+                    "name": "Synthetic worker flow", "customer_acceptance": False,
+                    "stages": [{"id": "stage", "name": "Intake"}],
+                    "tasks": [{"id": "inspect", "stage_id": "stage", "name": "Inspect",
+                               "skills": [], "checklist": ["inspection"]}]})
+                for suffix in ("self", "colleague"):
+                    core.create_order(owner, "e2e-worker-client", version, "Synthetic worker order",
+                                      order_id=f"e2e-worker-order-{suffix}", key=f"create-{suffix}")
+
         finally:
             core.close()
 
@@ -519,6 +553,81 @@ def scenario(core_path, so_path, mcp_path):
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)
+                if pro_worker:
+                    owner_headers = {"Authorization": "Bearer " + token(PRO_OWNER_SUBJECT),
+                                     "X-Organization-ID": "tenant-worker"}
+                    now = int(time.time())
+                    worker_claims = {"iss": ISSUER, "sub": PRO_WORKER_SUBJECT, "aud": [PROJECT, MCP_PROJECT],
+                                     "client_id": AGENT, "iat": now - 2, "exp": now + 600,
+                                     "scope": " ".join(["openid", f"urn:zitadel:iam:org:project:id:{MCP_PROJECT}:aud",
+                                                        "urn:zitadel:iam:org:projects:roles",
+                                                        f"urn:zitadel:iam:org:project:id:{PROJECT}:aud"]),
+                                     "token_type": "Bearer"}
+                    worker_token = jwt.encode(worker_claims, signer, algorithm="RS256")
+                    note = "Перевірив з’єднання. Підтікання немає."
+                    import json
+
+                    def owner_api(method, path, data=None, status=200):
+                        response = http.request(method, SO_URL + "/api/v1" + path,
+                                                headers=owner_headers, json=data)
+                        assert response.status_code == status
+                        return response.json()
+
+                    def worker_pay(plan):
+                        response = http.post(SO_URL + "/api/v1/admin/organizations/tenant-worker/plan",
+                            headers={"Authorization": "Bearer " + token("9999", admin=True)},
+                            json={"action": "paid", "plan": plan, "agreement_reference": "synthetic-worker",
+                                  "paid_ends_on": (datetime.now(plans.TZ).date()+timedelta(days=30)).isoformat()})
+                        assert response.status_code == 200 and response.json()["state"] == "paid"
+
+                    def assign(suffix):
+                        order_id = f"e2e-worker-order-{suffix}"
+                        path = f"/orders/{order_id}"
+                        order = owner_api("GET", path)
+                        assert len(order["tasks"]) == 1
+                        task_id = order["tasks"][0]["id"]
+                        order = owner_api("POST", path + "/assign", {"revision": order["revision"],
+                            "task_id": task_id, "worker_id": f"e2e-worker-{suffix}", "key": "assign-" + suffix})
+                        order = owner_api("POST", path + "/confirm", {"revision": order["revision"],
+                            "key": "confirm-" + suffix})
+                        assert len(order["assignments"]) == 1
+                        assignment = order["assignments"][0]
+                        assert assignment["worker_membership_id"] == f"e2e-worker-{suffix}"
+                        return {"order_id": order_id, "task_id": task_id,
+                                "assignment_id": assignment["id"], "task_revision": order["tasks"][0]["revision"]}
+
+                    consent = "/mcp/worker-access"
+                    worker_pay("business")
+                    assert owner_api("PUT", "/mcp/customer-connection", {"enabled": True}) == {"enabled": True}
+                    own, other = assign("self"), assign("colleague")
+                    worker_env = dict(env, E2E_WORKER_BEARER=worker_token, E2E_WORKER_NOTE=note,
+                                      E2E_WORKER_OWN_ASSIGNMENT=json.dumps(own),
+                                      E2E_WORKER_OTHER_ASSIGNMENT=json.dumps(other))
+
+                    def worker_probe(mode):
+                        print("SO_MCP_PHASE=PRO_WORKER_" + mode.upper().replace("-", "_"), flush=True)
+                        subprocess.run(["node", "test/e2e-serviceops-customer.mjs", "pro-worker", mode],
+                                       cwd=mcp_path, env=worker_env, check=True)
+
+                    owner_api("PUT", consent, {"enabled": True}, status=403)
+                    worker_probe("non-pro")
+                    worker_pay("pro")
+                    assert owner_api("PUT", "/mcp/customer-management", {"enabled": True}) == {"enabled": True}
+                    assert owner_api("GET", consent) == {"enabled": False}
+                    worker_probe("off")
+                    assert owner_api("PUT", consent, {"enabled": True}) == {"enabled": True}
+                    worker_probe("allowed")
+                    history = owner_api("GET", f"/orders/{own['order_id']}/history")
+                    submissions = [event for event in history if event["type"] == "task_submission_recorded"]
+                    assert len(submissions) == 1 and submissions[0]["actor"] == "e2e-worker-self"
+                    assert submissions[0]["payload"]["work_note"] == note
+                    assert submissions[0]["payload"]["assignment_id"] == own["assignment_id"]
+                    other_history = owner_api("GET", f"/orders/{other['order_id']}/history")
+                    assert not any(event["type"] == "task_submission_recorded" for event in other_history)
+                    assert owner_api("PUT", consent, {"enabled": False}) == {"enabled": False}
+                    worker_probe("revoked")
+                    print("SERVICEOPS_PRO_WORKER_MCP_E2E=PASS", flush=True)
+                    print("SERVICEOPS_WORKER_LIVE_ZITADEL_AND_MOBILE=NOT_TESTED", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         except Exception:
