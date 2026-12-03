@@ -452,8 +452,8 @@ try {
     const catalogWrite = (key,command,organization_id=org) => client.callTool({name:'serviceops_catalog_command',arguments:{organization_id,key,command}});
     const catalog = (organization_id,resource) => client.callTool({name:'serviceops_catalog',arguments:{organization_id,resource}});
     const create = args => client.callTool({name:'serviceops_create_order',arguments:args});
-    const command = (order,action,extra={}) => client.callTool({name:'serviceops_order_command',arguments:{
-      organization_id:org,order_id:order.id,revision:order.revision,key:'fixture-'+action+'-'+order.revision,command:{action,...extra}}});
+    const command = (order,action,extra={},organization_id=org) => client.callTool({name:'serviceops_order_command',arguments:{
+      organization_id,order_id:order.id,revision:order.revision,key:'fixture-'+order.id+'-'+action+'-'+order.revision,command:{action,...extra}}});
     const ok = result => { assert.notEqual(result.isError,true); return result.structuredContent; };
     if (audience === 'lifecycle-deny') {
       assert.equal((await catalog(org,'customers')).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
@@ -519,7 +519,7 @@ try {
       assert.equal((await workflowRead(foreign,'draft',workflow_id)).isError,true);
       assert.equal((await workflowWrite('foreign-draft',createDraft,foreign)).isError,true);
       assert.equal((await workflowWrite('empty-publish',{action:'publish_draft',workflow_id,revision:1})).structuredContent.error.code,'INVALID_WORKFLOW');
-      const definition={name:'MCP workflow fixture',stages:[{id:'stage'}],tasks:[{id:'task',stage_id:'stage'}]};
+      const definition={name:'MCP workflow fixture',stages:[{id:'stage'}],tasks:[{id:'task',stage_id:'stage',checklist:['inspection']}]};
       const edit={action:'edit_draft',workflow_id,revision:1,definition};
       const edited=ok(await workflowWrite('workflow-edit',edit));
       assert.equal(edited.revision,2);
@@ -542,6 +542,29 @@ try {
       assert.deepEqual(second.definition,secondDef);
       assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
       console.log('SO_MCP_WORKFLOW_PROTOCOL=PASS');
+      let execution=ok(await create({organization_id:org,key:'fixture-execution-order',subject:'MCP awaiting acceptance',
+        customer_id:'client-a',workflow_version_id:first.id})).order;
+      execution=ok(await command(execution,'confirm')).order;
+      const task_id=execution.tasks[0].id;
+      execution=ok(await command(execution,'assign',{task_id,worker_id:'worker-a'})).order;
+      const assignment_id=execution.assignments[0].id;
+      const taskCommand=()=>({task_id,assignment_id,task_revision:execution.tasks[0].revision});
+      assert.equal((await command(execution,'start_task',taskCommand(),foreign)).isError,true);
+      assert.equal((await command(execution,'start_task',{...taskCommand(),task_revision:999})).structuredContent.error.code,'REVISION_CONFLICT');
+      execution=ok(await command(execution,'start_task',taskCommand())).order;
+      assert.equal(execution.tasks[0].state,'in_progress');
+      assert.equal((await command(execution,'submit_task',{...taskCommand(),checks:[]})).structuredContent.error.code,'INCOMPLETE_CHECKLIST');
+      const submitted=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
+      const replay=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
+      execution=ok(submitted).order;
+      assert.deepEqual(ok(replay).order,execution);
+      assert.equal(execution.tasks[0].state,'submitted');
+      execution=ok(await command(execution,'accept_task',{task_id})).order;
+      execution=ok(await command(execution,'handover')).order;
+      assert.equal(execution.state,'awaiting_acceptance');
+      const reread=await client.callTool({name:'serviceops_order_details',arguments:{organization_id:org,order_id:execution.id}});
+      assert.equal(ok(reread).order.state,'awaiting_acceptance');
+      console.log('SO_MCP_TASK_AWAITING_ACCEPTANCE=PASS');
     }
   } else {
   console.log("SO_MCP_ASSERT=GENERIC_DENIAL");
