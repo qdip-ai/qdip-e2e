@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -148,9 +149,20 @@ def scenario(core_path, so_path, mcp_path):
     sys.path.insert(0, str(so_path / 'worker'))
     from serviceops_worker.__main__ import INPUT_SCHEMA
     from app.plugins.registration_catalog import registration_digest, remote_catalog_id
+    # The actual Dockerfile creates an artifact digest for current Worker
+    # releases. Read it from the exact image, never invent a fixture digest.
+    worker_image = "qdip-serviceops-mcp-e2e-worker:fixture"
+    worker_name = "qdip-serviceops-mcp-e2e-worker"
+    artifact = subprocess.check_output(
+        ["docker", "run", "--rm", "--entrypoint", "sh", worker_image, "-c",
+         "if test -f /worker/release.sha256; then cat /worker/release.sha256; fi"],
+        text=True).strip()
+    if "release.sha256" in (so_path / "worker/Dockerfile").read_text():
+        assert re.fullmatch(r"[a-f0-9]{64}", artifact)
     expected_digest = registration_digest({
         'kind': 'remote', 'tenant_id': ORG, 'plugin_id': PLUGIN, 'version': '0.1.0',
         'worker_key_id': 'fixture-worker', 'manifest_version': '1.0.0',
+        **({"artifact_sha256": artifact} if artifact else {}),
         'capabilities': {CAPABILITY: '1'},
         'capability_contracts': {CAPABILITY: {'version': '1', 'required_scopes': [], 'input_schema': INPUT_SCHEMA}},
     })
@@ -273,10 +285,13 @@ def scenario(core_path, so_path, mcp_path):
                 wait_http(p, CORE_URL if mode == "core" else SO_URL, str(cert),
                           "/health" if mode == "core" else "/readyz")
                 print(f"SO_MCP_PHASE={mode.upper()}_READY", flush=True)
-            worker = subprocess.Popen([str(so_path / "worker/.venv/bin/python"), "-m", "serviceops_worker"],
-                cwd=so_path / "worker", env=dict(env, PYTHONPATH=str(so_path / "worker"),
-                    QDIP_REMOTE_URL="wss://127.0.0.1:18443/api/v1/remote-plugins/connect",
-                    QDIP_REMOTE_API_KEY=worker_key),
+            worker = subprocess.Popen(
+                ["docker", "run", "--rm", "--name", worker_name, "--network", "host",
+                 "--mount", f"type=bind,source={cert},target=/tmp/qdip-mcp-cert.pem,readonly",
+                 "-e", "SSL_CERT_FILE=/tmp/qdip-mcp-cert.pem",
+                 "-e", "QDIP_REMOTE_URL", "-e", "QDIP_REMOTE_API_KEY", worker_image],
+                env=dict(env, QDIP_REMOTE_URL="wss://127.0.0.1:18443/api/v1/remote-plugins/connect",
+                         QDIP_REMOTE_API_KEY=worker_key),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             processes.append(worker)
             catalog = db["plugin_publications"]
@@ -289,6 +304,8 @@ def scenario(core_path, so_path, mcp_path):
                 time.sleep(.2)
             else:
                 raise RuntimeError("Worker registration unavailable")
+            if artifact:
+                assert row["registration"]["artifact_sha256"] == artifact
             assert row["registration"]["manifest_sha256"] == expected_digest
             assert row["security"]["state"] == "pending_review"
             # Exact synthetic fixture approval, not a bypass of the live admission predicate.
@@ -423,13 +440,14 @@ def scenario(core_path, so_path, mcp_path):
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         except Exception:
-            import re
             if so_log.exists():
                 statuses = re.findall(r"^SO_MCP_(?:CORE_PRINCIPAL|KERNEL)_HTTP=[1-5][0-9]{2}$", so_log.read_text(), re.MULTILINE)
                 for status in statuses[-12:]:
                     print(status, flush=True)
             raise
         finally:
+            subprocess.run(["docker", "rm", "-f", worker_name], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for p in reversed(processes):
                 p.terminate()
                 try:
@@ -453,5 +471,10 @@ if __name__ == "__main__":
             kind = type(exc).__name__
             if kind not in {"AssertionError", "RuntimeError", "CalledProcessError", "ImportError", "ModuleNotFoundError", "ValueError", "TypeError", "KeyError", "OperationalError", "CoreError", "ConnectError"}:
                 kind = "OTHER"
+            import traceback
+            frames = traceback.extract_tb(exc.__traceback__)
+            public_lines = [frame.lineno for frame in frames if Path(frame.filename).resolve() == Path(__file__).resolve()]
+            if public_lines:
+                print("SO_MCP_PUBLIC_TEST_LINE=" + str(public_lines[-1]), flush=True)
             print("SO_MCP_ERROR_CLASS=" + kind, flush=True)
             raise

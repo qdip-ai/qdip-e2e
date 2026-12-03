@@ -24,6 +24,73 @@ if (name === 'metadata') {
   await app.close();
   process.exit(0);
 }
+if (name === 'route') {
+  const tenant = flag, mode = count;
+  assert(['a','b'].includes(tenant));
+  assert(['allow','deny','quota','ro-disabled'].includes(mode));
+  const org = 'tenant-'+tenant, foreign = 'tenant-'+(tenant === 'a' ? 'b' : 'a');
+  const config = loadConfig(process.env);
+  const token = 'fixture-customer-'+tenant+'-token';
+  const app = createApp(config, {
+    async verifyAccessToken(value) {
+      assert.equal(value, token);
+      return {...validateClaims({
+        iss:process.env.ZITADEL_ISSUER, sub:tenant === 'a' ? '9001' : '9002',
+        aud:['100','202'], client_id:'123456', exp:Math.floor(Date.now()/1000)+600,
+        scope:requiredAuthorizationScopes(config).join(' ')
+      }, config), token:value};
+    }
+  });
+  const client = new Client({name:'independent-route-e2e',version:'1'},
+    {versionNegotiation:{mode:{pin:'2026-07-28'}}});
+  await client.connect(new StreamableHTTPClientTransport(config.resource,{
+    requestInit:{headers:{authorization:'Bearer '+token}},
+    fetch:(input, init)=>app.fetch(new Request(input,init))
+  }));
+  try {
+    const tools = (await client.listTools()).tools.map(tool=>tool.name);
+    assert(tools.includes('serviceops_route_orders') && tools.includes('serviceops_route_preview'));
+    const orders = organization_id => client.callTool({name:'serviceops_route_orders',arguments:{organization_id}});
+    const preview = (organization_id,order_id) => client.callTool({name:'serviceops_route_preview',
+      arguments:{organization_id,order_ids:[order_id],driver_count:1}});
+    const ownId = 'order-'+tenant;
+    if (mode === 'deny') {
+      assert.equal((await orders(org)).isError,true);
+      assert.equal((await preview(org,ownId)).isError,true);
+    } else if (mode === 'quota') {
+      assert.equal((await preview(org,ownId)).isError,true);
+    } else {
+      const list = await orders(org);
+      assert.notEqual(list.isError,true);
+      assert.equal(list.structuredContent.organization_id,org);
+      assert.equal(list.structuredContent.truncated,false);
+      const selected = list.structuredContent.orders.find(order=>order.order_id === ownId && order.has_coordinates);
+      assert(selected);
+      assert.equal((await orders(foreign)).isError,true);
+      assert.equal((await preview(foreign,'order-'+(tenant === 'a' ? 'b' : 'a'))).isError,true);
+      assert.equal((await preview(org,'order-'+(tenant === 'a' ? 'b' : 'a'))).isError,true);
+      const result = await preview(org,selected.order_id);
+      if (mode === 'ro-disabled') assert.equal(result.isError,true);
+      else {
+        assert.notEqual(result.isError,true);
+        const value = result.structuredContent;
+        assert.equal(value.organization_id,org);
+        assert.equal(value.status,'ok');
+        assert.equal(value.advisory,true);
+        assert.deepEqual(value.aliases,{o0:selected.order_id});
+        assert.equal(value.result.status,'FEASIBLE');
+        assert.equal(value.result.caller_business_data_used,true);
+        assert.equal(value.result.distance_basis,'OSRM_DRIVING_STREET_NETWORK');
+        assert.match(value.result.graph_id,/^osrm-private\/poland\/mld\/[a-f0-9]{64}$/);
+        assert.equal(value.result.routes.length,1);
+        assert.deepEqual(value.result.routes[0].stops.map(s=>s.id),['o0']);
+        assert.deepEqual(value.result.unassigned_stop_ids,[]);
+      }
+    }
+    console.log('SO_MCP_ROUTE_'+mode.toUpperCase().replace('-','_')+'=PASS');
+  } finally { await client.close(); await app.close(); }
+  process.exit(0);
+}
 assert(["chatgpt", "claude"].includes(provider));
 assert(['a','b'].includes(name));
 const allowed = flag === '1';

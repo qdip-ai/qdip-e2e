@@ -23,6 +23,7 @@ ALLOWED = {
     "rr-actor-unit", "rr-actor-ruff", "core-quality", "observatory-format", "rr-replay-load",
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
+    "serviceops-web-install", "serviceops-web-test",
     "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e", "rr-serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready", "ro-release-assembly-regression",
@@ -338,6 +339,8 @@ def main() -> int:
         print("SO_MCP_UPSTREAM_HTTP=" + ",".join(upstream[-12:]))
         if status != "PASS":
             print("SO_MCP_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
+            lines = re.findall(r"^SO_MCP_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
+            print("SO_MCP_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
         elif (source.count("SERVICEOPS_MCP_CUSTOMER_E2E=PASS") != 1
               or source.count("SERVICEOPS_MCP_SETUP_E2E=PASS") != 1):
             status = "FAIL"
@@ -407,6 +410,45 @@ def main() -> int:
             else:
                 for marker in markers:
                     print(marker)
+    if args.stage in {"serviceops-web-install", "serviceops-web-test", "serviceops-web-build"} and status == "FAIL" and path.exists():
+        # Emit only fixed error codes and file ordinals; never raw private output.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if args.stage == "serviceops-web-install":
+            codes = re.findall(r"^npm (?:ERR!|error) code (EUSAGE|ERESOLVE|E404|ETARGET|EINTEGRITY|ENOTFOUND|ECONNRESET|ETIMEDOUT|E401|E403|EBADENGINE|EAI_AGAIN)\s*$", source, re.MULTILINE)
+            print("SO_WEB_NPM_ERROR=" + (codes[-1] if codes else "UNKNOWN"))
+        elif args.stage == "serviceops-web-test":
+            files = sorted(p.relative_to(Path(args.cwd)).as_posix() for p in (Path(args.cwd) / "src").rglob("*")
+                           if p.is_file() and re.search(r"\.(?:test|spec)\.[jt]sx?$", p.name))
+            ordinals = {name: i + 1 for i, name in enumerate(files)}
+            findings = set()
+            report_path = Path(temp) / "so-web-vitest.json"
+            if report_path.is_file():
+                try:
+                    report = json.loads(report_path.read_text(encoding="utf-8"))
+                    for suite in report.get("testResults", []):
+                        if suite.get("status") != "failed":
+                            continue
+                        name = Path(suite["name"]).resolve().relative_to(Path(args.cwd).resolve()).as_posix()
+                        if name in ordinals:
+                            findings.add(ordinals[name])
+                    for key in ("numFailedTestSuites", "numFailedTests", "numTotalTests"):
+                        count = report.get(key)
+                        if type(count) is int and 0 <= count <= 100000:
+                            print("SO_WEB_" + key.upper() + "=" + str(count))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    print("SO_WEB_REPORT=INVALID")
+            else:
+                print("SO_WEB_REPORT=MISSING")
+            # Vitest pretty output may contain ANSI sequences and absolute paths.
+            source = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", source)
+            for match in re.finditer(r"^\s*FAIL\s+(?:[^\n]*?/)?(src/[\w./-]+\.(?:test|spec)\.[jt]sx?)", source, re.MULTILINE):
+                if match[1] in ordinals:
+                    findings.add(ordinals[match[1]])
+            print("SO_WEB_TEST_FILE_INDEX_SIZE=" + str(len(files)))
+            print("SO_WEB_FAILED_TEST_ORDINALS=" + ",".join(map(str, sorted(findings))))
+        else:
+            codes = sorted(set(re.findall(r"\berror (TS[0-9]{4,5}):", source)))
+            print("SO_WEB_TYPESCRIPT_CODES=" + (",".join(codes) if codes else "NONE"))
     print(f"QDIP_STAGE_{args.stage.upper().replace('-', '_')}={status}")
     return 0 if status == "PASS" else 1
 
