@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import secrets
@@ -36,7 +36,11 @@ ORG_B = "bbbb0000-bbbb-4000-8000-bbbbbbbbbbbb"
 COORD = "route-optimizer.customer-coordinate-vrp.v1"
 ADDRESS = "route-optimizer.customer-address-vrp.v1"
 EDGE = "https://127.0.0.1:18443"
-SO = "http://127.0.0.1:18444"
+MCP_ROUTE_E2E = os.environ.get("SO_MCP_ROUTE_E2E") == "1"
+SO = ("https" if MCP_ROUTE_E2E else "http") + "://127.0.0.1:18444"
+MCP_PROJECT, MCP_AGENT = "100", "123456"
+MCP_SUBJECTS = {"a": "9001", "b": "9002"}
+MCP_RESOURCE = "https://mcp.qdip.ai/mcp"
 CORE = "https://127.0.0.1:18445"
 PROVISION = "/api/v1/private-resource-access/applications/serviceops/ro-credential"
 PROVISION_CAP = "serviceops.ro.connection.v1"
@@ -105,7 +109,8 @@ def run_so() -> None:
             get_signing_key_from_jwt=lambda token: SimpleNamespace(key=public))
         phase = "UVICORN"
         print("SO_RO_CHILD_PHASE=" + phase, flush=True)
-        uvicorn.run(app, host="127.0.0.1", port=18444, lifespan="off", access_log=False)
+        tls = {"ssl_certfile": os.environ["E2E_CERT"], "ssl_keyfile": os.environ["E2E_TLS_KEY"]} if MCP_ROUTE_E2E else {}
+        uvicorn.run(app, host="127.0.0.1", port=18444, lifespan="off", access_log=False, **tls)
         print("SO_RO_CHILD_PHASE=UVICORN_RETURNED", flush=True)
     except BaseException as exc:
         # Raw exception/traceback remains in the ephemeral private log.
@@ -118,6 +123,38 @@ def run_so() -> None:
         raise
 
 
+def run_core_mcp() -> None:
+    """Actual Core routes; substitute only the identity provider responses."""
+    from urllib.parse import parse_qs
+    import uvicorn
+    from app.api.v1 import private_resource_access as access
+    from app.core.tenant import application_ownership as ownership
+    from app.main import app
+    from app.ops.zitadel_application_ownership import VerifiedApplicationOwner
+    from app.ops.zitadel_user_introspection import verify_zitadel_subject
+
+    async def verify_owner(**kwargs):
+        assert kwargs == dict(issuer=ISSUER, organization_id="101", application_id="303", owner_subject="404")
+        return VerifiedApplicationOwner(issuer=ISSUER, organization_id="101",
+            application_id="303", project_id=PROJECT, owner_subject="404", oidc_client_id="fixture-client")
+
+    def identity_provider(request):
+        token = parse_qs(request.content.decode()).get("token", [""])[0]
+        subject = next((value for name, value in MCP_SUBJECTS.items() if token == f"fixture-customer-{name}-token"), None)
+        now = int(time.time())
+        return httpx.Response(200, json={"active": bool(subject), "sub": subject,
+            "iss": ISSUER, "aud": [PROJECT, MCP_PROJECT], "client_id": MCP_AGENT,
+            "token_type": "Bearer", "iat": now-10, "exp": now+600, "scope": "openid"})
+
+    async def verify(token, **kwargs):
+        return await verify_zitadel_subject(token, **kwargs, transport=httpx.MockTransport(identity_provider))
+
+    ownership.verify_application_owner = verify_owner
+    access.verify_zitadel_subject = verify
+    uvicorn.run(app, host="0.0.0.0", port=8000, lifespan="off", access_log=False,
+                ssl_certfile="/test-certs/cert.pem", ssl_keyfile="/test-certs/tls.key")
+
+
 def seed_so(path: Path) -> None:
     from serviceops_api import plans
     from serviceops_api.auth import link_identity
@@ -128,7 +165,7 @@ def seed_so(path: Path) -> None:
         for name in ("a", "b"):
             company = f"tenant-{name}"
             owner = core.bootstrap(company, f"owner-{name}")
-            link_identity(core, issuer=ISSUER, subject=f"subject-{name}",
+            link_identity(core, issuer=ISSUER, subject=MCP_SUBJECTS[name] if MCP_ROUTE_E2E else f"subject-{name}",
                           organization_id=company, membership_id=f"owner-{name}")
             core.add_member(owner, f"operator-{name}", "operator")
             link_identity(core, issuer=ISSUER, subject=f"operator-subject-{name}",
@@ -184,7 +221,7 @@ def create_identity_fixture(temp: Path):
     return cert, tls_key, jwt_public, signer
 
 
-def start_serviceops(temp: Path, cert: Path, jwt_public: Path, provisioner=None, fernet_key=None):
+def start_serviceops(temp: Path, cert: Path, jwt_public: Path, provisioner=None, fernet_key=None, assignment_key=None):
     db_path = temp / "serviceops.sqlite"
     print("SO_RO_PHASE=SEED_SO", flush=True)
     seed_so(db_path)
@@ -196,6 +233,11 @@ def start_serviceops(temp: Path, cert: Path, jwt_public: Path, provisioner=None,
                NO_PROXY="127.0.0.1,localhost")
     if provisioner is not None:
         env.update(SERVICEOPS_QDIP_GATEWAY_URL=CORE, SERVICEOPS_RO_PROVISIONER_KEY=provisioner)
+    if MCP_ROUTE_E2E:
+        env.update(E2E_CERT=str(cert), E2E_TLS_KEY=str(cert.parent / "tls.key"))
+        if assignment_key:
+            env.update(SERVICEOPS_QDIP_CALLER_KEY=assignment_key,
+                       SERVICEOPS_MCP_CHATGPT_CLIENT_ID=MCP_AGENT, SERVICEOPS_MCP_CORE_AUDIENCE=PROJECT)
     return subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve-so"], env=env)
 
 
@@ -216,7 +258,7 @@ def check_serviceops_startup() -> None:
         cert, _, public, _ = create_identity_fixture(temp)
         process = start_serviceops(temp, cert, public)
         try:
-            with httpx.Client(trust_env=False, timeout=1) as client:
+            with httpx.Client(verify=str(cert), trust_env=False, timeout=1) as client:
                 wait_http(client, SO + "/health", process)
                 wait_http(client, SO + "/readyz", process)
             print("SO_RO_STARTUP=PASS", flush=True)
@@ -464,16 +506,28 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             "environment": "production", "created_at": created_at,
             "created_by": "fixture", "expires_at": None, "last_used_at": None,
         })
-    # Actual deployed Core API router/middleware; no mock provisioning response.
+    # Actual Core API router/middleware; only synthetic identity provider for MCP.
+    core_options = ["-p", "127.0.0.1:18445:8000", "-v", str(cert) + ":/test-certs/cert.pem:ro",
+                    "-v", str(tls_key) + ":/test-certs/tls.key:ro"]
+    core_env = {"API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
+                "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"}
+    core_command = ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
+                    "--lifespan", "off", "--no-access-log", "--ssl-certfile", "/test-certs/cert.pem",
+                    "--ssl-keyfile", "/test-certs/tls.key"]
+    if MCP_ROUTE_E2E and not bootstrap_only:
+        db.sdk_application_delegations.insert_one({
+            "organization_id": ORG_A, "plugin_id": "qdip-serviceops", "agent_client_id": MCP_AGENT,
+            "issuer": ISSUER, "owner_subject": "404", "application_id": "303",
+            "owner_client_id": "fixture-client", "status": "active",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            "capabilities": [{"capability_id": "serviceops.assignment.propose", "capability_version": "1"}]})
+        core_options += ["-v", str(Path(__file__).resolve()) + ":/test-suite/serviceops_ro_e2e.py:ro"]
+        core_env.update(PYTHONPATH="/app", ZITADEL_ISSUER=ISSUER, ZITADEL_PROJECT_ID=MCP_PROJECT,
+                        ZITADEL_INTROSPECTION_CLIENT_ID="fixture", ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture",
+                        ZITADEL_PRIVATE_RESOURCE_ALLOWED_CLIENT_IDS="fixture-client")
+        core_command = ["python", "/test-suite/serviceops_ro_e2e.py", "--serve-core-mcp"]
     start(CONTAINERS[5], "ro-provisioner", "qdip-ro-provisioner-e2e",
-          ["-p", "127.0.0.1:18445:8000",
-           "-v", str(cert) + ":/test-certs/cert.pem:ro",
-           "-v", str(tls_key) + ":/test-certs/tls.key:ro"],
-          {"API_KEY": keys["platform"], "MONGODB_URL": "mongodb://ro-mongo:27017/qdip_ro_so_e2e",
-           "DIP_RATE_LIMIT_WRITE": "300", "DIP_RATE_LIMIT_READ": "300"},
-          command=["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
-                   "--lifespan", "off", "--no-access-log",
-                   "--ssl-certfile", "/test-certs/cert.pem", "--ssl-keyfile", "/test-certs/tls.key"])
+          core_options, core_env, command=core_command)
     with httpx.Client(verify=str(cert), trust_env=False, timeout=1) as client:
         for _ in range(90):
             try:
@@ -550,15 +604,25 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
         "-v", str(tls_key) + ":/test-certs/tls.key:ro",
     ], {"PORT": "8080", "RO_SDK03_PROXY_ENABLED": "true"})
     fernet_key = Fernet.generate_key().decode()
-    process = start_serviceops(temp, cert, jwt_public, keys["provisioner"], fernet_key)
+    process = start_serviceops(temp, cert, jwt_public, keys["provisioner"], fernet_key, keys["assignment"])
     try:
         def headers(name, *, operator=False, org=None):
             now = int(time.time())
-            subject = f"operator-subject-{name}" if operator else f"subject-{name}"
+            subject = f"operator-subject-{name}" if operator else (MCP_SUBJECTS[name] if MCP_ROUTE_E2E else f"subject-{name}")
             claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT,
-                      "iat": now, "exp": now+600}
+                      "client_id": "fixture-client", "iat": now, "exp": now+600}
             return {"Authorization": "Bearer " + jwt.encode(claims, signer, algorithm="RS256"),
                     "X-Organization-ID": org or f"tenant-{name}"}
+
+        def check_mcp(name, mode):
+            env = dict(os.environ, NODE_EXTRA_CA_CERTS=str(cert), MCP_RESOURCE_URL=MCP_RESOURCE,
+                       ZITADEL_ISSUER=ISSUER, MCP_OAUTH_PROFILE="zitadel_project_roles",
+                       MCP_ZITADEL_PROJECT_ID=MCP_PROJECT, MCP_ZITADEL_ORGANIZATION_ID="101",
+                       MCP_ALLOWED_CLIENT_IDS=MCP_AGENT, ZITADEL_INTROSPECTION_CLIENT_ID="fixture",
+                       ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture", QDIP_GATEWAY_URL=CORE,
+                       QDIP_API_KEY=keys["assignment"], MCP_SERVICEOPS_ORIGIN=SO)
+            subprocess.run(["node", "test/e2e-serviceops-customer.mjs", "route", name, mode],
+                           cwd=Path(os.environ["SO_MCP_CHECKOUT"]).resolve(), env=env, check=True)
 
         def managed_key(name):
             # Synthetic fixture secrets remain local to the ephemeral runner.
@@ -648,6 +712,31 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             print("SO_RO_DEPOT_ADDRESS=PASS", flush=True)
             print("SO_RO_MANAGED_PROVISIONING=PASS", flush=True)
             print("SO_RO_REAL_COORDINATE_CHAIN=PASS", flush=True)
+            if MCP_ROUTE_E2E:
+                for name in ("a", "b"):
+                    response = so.put(SO + "/api/v1/mcp/customer-connection", headers=headers(name), json={"enabled": True})
+                    assert response.status_code == 200
+                    check_mcp(name, "allow")
+                # These are disposable fixture rows, not production quota mutations.
+                from serviceops_api import plans
+                for kind in ("ro.route", "mcp.call"):
+                    with sqlite3.connect(temp / "serviceops.sqlite") as conn:
+                        event = conn.execute(
+                            "INSERT INTO usage_events(organization_id,at,kind,units,duration_ms,ok) VALUES (?,?,?,?,?,?)",
+                            ("tenant-a", int(time.time()), kind, plans.DEFAULT_USAGE_QUOTAS["trial"][kind], 0, 1)).lastrowid
+                    try:
+                        check_mcp("a", "quota")
+                    finally:
+                        with sqlite3.connect(temp / "serviceops.sqlite") as conn:
+                            conn.execute("DELETE FROM usage_events WHERE id=?", (event,))
+                assert so.put(SO + "/api/v1/mcp/customer-connection", headers=headers("a"), json={"enabled": False}).status_code == 200
+                check_mcp("a", "deny")
+                assert so.put(SO + "/api/v1/mcp/customer-connection", headers=headers("a"), json={"enabled": True}).status_code == 200
+                grant = {"organization_id": ORG_A, "agent_client_id": MCP_AGENT}
+                assert db.sdk_application_delegations.update_one(grant, {"$set": {"status": "revoked"}}).matched_count == 1
+                check_mcp("a", "deny")
+                assert db.sdk_application_delegations.update_one(grant, {"$set": {"status": "active"}}).matched_count == 1
+                print("SO_MCP_ROUTE_POLAND_REAL_CHAIN=PASS", flush=True)
 
             print("SO_RO_PHASE=SO_FIELD_ADAPTER", flush=True)
             for name in ("a", "b"):
@@ -780,6 +869,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             assert db.org_api_keys.find_one({"id": replacement["key_id"]})["revoked_at"] is not None
             assert edge.post(target, json={}, headers={"X-API-Key": replacement["key"]}).status_code == 403
             assert edge.post(target, json={}, headers={"X-API-Key": keys["b"]}).status_code == 422
+            if MCP_ROUTE_E2E:
+                check_mcp("a", "ro-disabled")
             assert db.org_api_keys.count_documents({"serviceops_company_id": "tenant-a"}) == 1
             print("SO_RO_MANAGED_REVOKE_ROTATE=PASS", flush=True)
             print("SO_RO_PHASE=OUTAGE", flush=True)
@@ -792,8 +883,10 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
             confirmed = so.post(SO + "/api/v1/orders/order-b/confirm", headers=headers("b"),
                                 json={"revision": order.json()["revision"], "key": "confirm-b"})
             assert confirmed.status_code == 200
-            assert set(db.list_collection_names()) <= {
-                "organizations", "org_api_keys", "sdk_application_owners", "sdk_credential_reconcile_locks"}
+            expected_collections = {"organizations", "org_api_keys", "sdk_application_owners", "sdk_credential_reconcile_locks"}
+            if MCP_ROUTE_E2E:
+                expected_collections.add("sdk_application_delegations")
+            assert set(db.list_collection_names()) <= expected_collections
             assert db.sdk_credential_reconcile_locks.count_documents({}) == 0
             print("SO_RO_REVOCATION_OUTAGE_MANUAL_CORE=PASS", flush=True)
     finally:
@@ -827,6 +920,8 @@ def main() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--serve-so"]:
         run_so()
+    elif sys.argv[1:] == ["--serve-core-mcp"]:
+        run_core_mcp()
     elif sys.argv[1:] == ["--check-so-startup"]:
         check_serviceops_startup()
     else:
