@@ -898,6 +898,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 check_mcp("a", "ro-disabled")
             assert db.org_api_keys.count_documents({"serviceops_company_id": "tenant-a"}) == 1
             print("SO_RO_MANAGED_REVOKE_ROTATE=PASS", flush=True)
+            if MCP_MANAGEMENT_E2E:
+                check_mcp("a", "module-management")
             print("SO_RO_PHASE=OUTAGE", flush=True)
             docker("stop", CONTAINERS[2])
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("b"),

@@ -27,7 +27,7 @@ if (name === 'metadata') {
 if (name === 'route') {
   const tenant = flag, mode = count;
   assert(['a','b'].includes(tenant));
-  assert(['allow','deny','quota','ro-disabled','management-disabled','management-write'].includes(mode));
+  assert(['allow','deny','quota','ro-disabled','management-disabled','management-write','module-management'].includes(mode));
   const org = 'tenant-'+tenant, foreign = 'tenant-'+(tenant === 'a' ? 'b' : 'a');
   const config = loadConfig(process.env);
   const token = 'fixture-customer-'+tenant+'-token';
@@ -58,7 +58,21 @@ if (name === 'route') {
     const details = (organization_id,order_id) => client.callTool({name:'serviceops_order_details',arguments:{organization_id,order_id}});
     const update = (organization_id,order_id,patch) => client.callTool({name:'serviceops_update_order',arguments:{organization_id,order_id,...patch}});
     if (management) assert(tools.includes('serviceops_order_details') && tools.includes('serviceops_update_order'));
-    if (mode === 'management-disabled') {
+    if (mode === 'module-management') {
+      const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+      const read=()=>client.callTool({name:'serviceops_operations',arguments:{organization_id:org,resource:'modules'}});
+      const ok=r=>{assert.notEqual(r.isError,true);return r.structuredContent.result;};
+      const connect={action:'ro_connect',locality:'Gdańsk',depot_address:'Testowa 1'};
+      assert.equal((await compute(connect,foreign)).isError,true);
+      assert.equal((await compute({...connect,credential:'not-allowed'})).isError,true);
+      assert.deepEqual(ok(await compute(connect)),{module:'ro',connected:true});
+      assert.equal(ok(await compute({action:'module_test',module:'ro'})).ok,true);
+      assert.equal(ok(await read()).find(x=>x.id==='ro').state,'connected');
+      assert.deepEqual(ok(await compute({action:'module_disconnect',module:'ro'})),{module:'ro',connected:false});
+      assert.notEqual(ok(await read()).find(x=>x.id==='ro').state,'connected');
+      assert.equal((await preview(org,ownId)).isError,true);
+      console.log('SO_MCP_MODULE_MANAGEMENT=PASS');
+    } else if (mode === 'management-disabled') {
       const denied = await details(org,ownId);
       assert.equal(denied.isError,true);
       assert.equal(denied.structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
