@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/183-serviceops-mcp-route' && '20b5c2002d8f3fc3177a3d71e63778808a39c3d5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          ref: ${{ github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -344,7 +344,7 @@ jobs:
         run: |
           python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install .
-          python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops/worker serviceops-worker-install -- bash -c 'python -m venv .venv && .venv/bin/python -m pip install -r requirements.txt'
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/worker serviceops-worker-install -- docker build --tag qdip-serviceops-mcp-e2e-worker:fixture .
           python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
       - name: Run focused MCP route protocol regressions
         if: github.head_ref == 'test/183-serviceops-mcp-route'
@@ -467,7 +467,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ env.SO_MCP_ROUTE_E2E == '1' && '20b5c2002d8f3fc3177a3d71e63778808a39c3d5' || (env.RO_POLAND_CONSOLIDATED == '1' && '8b83e4d4d5bde763c90cbbd57b6a199ea3416268' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2') }}
+          ref: ${{ env.SO_MCP_ROUTE_E2E == '1' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (env.RO_POLAND_CONSOLIDATED == '1' && '8b83e4d4d5bde763c90cbbd57b6a199ea3416268' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2') }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
