@@ -349,12 +349,8 @@ jobs:
       - name: Run focused MCP route protocol regressions
         if: github.head_ref == 'test/183-serviceops-mcp-route'
         run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp serviceops-mcp-regression -- node --test test/serviceops-customer.test.mjs
-      - name: Run focused ServiceOps regressions and build
-        run: |
-          python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
-          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
+      - name: Run focused ServiceOps regressions
+        run: python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
       - name: Start existing isolated native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
@@ -365,6 +361,14 @@ jobs:
         run: |
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
           python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
+      - name: Run independent ServiceOps web checks
+        if: ${{ !cancelled() }}
+        run: |
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"
+      - name: Verify ServiceOps web build
+        if: ${{ !cancelled() }}
+        run: python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
 
 
   serviceops-ro-data-preparation:
