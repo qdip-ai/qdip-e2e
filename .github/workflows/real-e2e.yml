@@ -1,12 +1,576 @@
 name: QDIP independent real E2E
+run-name: QDIP E2E ${{ github.event.client_payload.backend_sha || inputs.backend_ref || github.sha }}
+
 on:
   push:
-    branches: ['test/538-serviceops-quota-e2e']
+    branches: ['fix/rr-sdk-admission-syspath', 'test/167-ro-base-address', 'test/177-rr-web-ingress', 'test/538-serviceops-quota-e2e']
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/serviceops_rr_e2e.py'
+      - 'scripts/serviceops_ro_e2e.py'
+      - 'scripts/serviceops_mcp_e2e.py'
+      - 'scripts/serviceops_mcp_e2e.mjs'
+      - '.github/workflows/real-e2e.yml'
+  repository_dispatch:
+    types: [qdip-core-updated, rr-pr-ready]
+  workflow_dispatch:
+    inputs:
+      suite_ref:
+        description: "Independent E2E suite branch or SHA"
+        type: string
+        required: true
+        default: test/rr-complete-e2e-only
+      backend_ref:
+        description: "Backend branch or commit SHA"
+        type: string
+        required: true
+        default: fix/rr-economic-v2-admission-donor-feasible
+      observatory_ref:
+        description: "Observatory branch or commit SHA"
+        type: string
+        required: true
+        default: feat/rr-source-import-economic-advice
+      rr_contract_mode:
+        description: "Required RR contract; plugin mode fails closed if either source revision is incompatible"
+        type: choice
+        required: true
+        options:
+          - legacy
+          - rr-plugin-v1
+          - rr-oidc-session-v1
+          - serviceops-customer-mcp
+          - ro-data-preparation
+          - serviceops-ro-sdk03
+        default: rr-oidc-session-v1
+      serviceops_ref:
+        description: "ServiceOps immutable source SHA (MCP customer mode)"
+        type: string
+        required: false
+        default: main
+      mcp_ref:
+        description: "MCP immutable source SHA (MCP customer mode)"
+        type: string
+        required: false
+        default: dev
+
 permissions:
   contents: read
+
+env:
+  # Bump explicitly to refresh OSM data; unrelated product commits reuse artifacts.
+  RO_DATASET_REVISION: '2026-12-01-r1'
+
+concurrency:
+  group: qdip-real-e2e-${{ github.event_name }}-${{ github.event.client_payload.backend_branch || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  integration:
+    if: github.event.repository.private == false && github.event_name != 'pull_request' && github.ref != 'refs/heads/test/167-ro-base-address' && github.ref != 'refs/heads/test/177-rr-web-ingress' && github.ref != 'refs/heads/test/538-serviceops-quota-e2e' && inputs.rr_contract_mode != 'serviceops-customer-mcp' && inputs.rr_contract_mode != 'ro-data-preparation' && inputs.rr_contract_mode != 'serviceops-ro-sdk03'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      PYTHONUNBUFFERED: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      MONGODB_URL: mongodb://127.0.0.1:27019/qdip_e2e?replicaSet=rrtest&directConnection=true
+      RR_TEST_MONGODB_URL: mongodb://127.0.0.1:27019/?replicaSet=rrtest&directConnection=true
+      DIP_API_BASE_URL: http://127.0.0.1:8000
+      RR_REFERENCE_OPERATOR_ENABLED: 'true'
+      RR_E2E_ONLY: ${{ github.event.action == 'rr-pr-ready' && '1' || github.event_name == 'workflow_dispatch' && '1' || github.event_name == 'push' && github.ref == 'refs/heads/fix/rr-sdk-admission-syspath' && '1' || '0' }}
+      RR_SOURCE_POLICIES_JSON: '{"rr-e2e-org-a":{"source_system":"rr-civilian-workshop-example","allowed_source_versions":["v1"],"max_source_age_seconds":120,"max_future_skew_seconds":0}}'
+      RR_E2E_CONTRACT_MODE: ${{ github.event.client_payload.rr_contract_mode || inputs.rr_contract_mode || 'rr-oidc-session-v1' }}
+    steps:
+      - name: Checkout public independent E2E suite
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.suite_sha || github.event.client_payload.suite_ref || inputs.suite_ref || github.sha }}
+          path: suite
+          persist-credentials: false
+
+      - name: Validate public E2E runner invariants before private checkout
+        if: env.RR_E2E_ONLY != '1'
+        run: python -m unittest discover -s suite/tests -p 'test_runner_integrity.py' -v
+
+      - name: Configure ephemeral reference path
+        run: echo "RR_E2E_API_REQUEST_PATH=$RUNNER_TEMP/rr-reference-request.json" >> "$GITHUB_ENV"
+
+      - name: Validate E2E workflow with actionlint before private source checkout
+        if: env.RR_E2E_ONLY != '1'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 suite/.github/workflows/*.yml
+
+      - name: Require restricted source read credential
+        env:
+          SOURCE_TOKEN: ${{ secrets.QDIP_READ_TOKEN }}
+        run: test -n "$SOURCE_TOKEN"
+
+      - name: Validate automated dispatch provenance
+        if: github.event_name == 'repository_dispatch' && github.event.action == 'qdip-core-updated'
+        env:
+          BACKEND_SHA: ${{ github.event.client_payload.backend_sha }}
+          BACKEND_BRANCH: ${{ github.event.client_payload.backend_branch }}
+          OBSERVATORY_REF: ${{ github.event.client_payload.observatory_ref }}
+          OBSERVATORY_SHA: ${{ github.event.client_payload.observatory_sha }}
+          E2E_SUITE_SHA: ${{ github.event.client_payload.suite_sha }}
+          QUALIFICATION_KEY: ${{ github.event.client_payload.qualification_key }}
+          QDIP_READ_TOKEN: ${{ secrets.QDIP_READ_TOKEN }}
+        run: python suite/scripts/verify_dispatch.py
+
+      - name: Verify RR ready event matches current private PR
+        if: github.event.action == 'rr-pr-ready'
+        env:
+          QDIP_READ_TOKEN: ${{ secrets.QDIP_READ_TOKEN }}
+          RR_PR: ${{ github.event.client_payload.pr_number }}
+          RR_CORE_SHA: ${{ github.event.client_payload.backend_sha }}
+          RR_CORE_BRANCH: ${{ github.event.client_payload.backend_branch }}
+          RR_SUITE_REF: ${{ github.event.client_payload.suite_ref }}
+          RR_WEB_REF: ${{ github.event.client_payload.observatory_ref }}
+        run: |
+          python - <<'PY'
+          import json, os, re, urllib.request
+          from urllib.parse import quote
+          assert re.fullmatch(r"[0-9a-f]{40}", os.environ["RR_CORE_SHA"]), "No pinned RR Core SHA"
+          assert os.environ["RR_CORE_BRANCH"].startswith(("fix/rr-", "feat/rr-")), "Not an RR branch"
+          assert os.environ["RR_SUITE_REF"] == "main", "Unexpected suite ref"
+          assert os.environ["RR_WEB_REF"] == "dev", "Unexpected Web ref"
+          n = int(os.environ["RR_PR"])
+          headers = {
+            "Authorization": "Bearer " + os.environ["QDIP_READ_TOKEN"],
+            "Accept": "application/vnd.github+json", "User-Agent": "qdip-e2e-ready",
+          }
+          # Read-only private token has Contents permission but not Pull requests.
+          # Verify actual source branch HEAD matches the dispatched immutable SHA.
+          branch = quote(os.environ["RR_CORE_BRANCH"], safe="/")
+          req = urllib.request.Request(
+            f"https://api.github.com/repos/qdip-ai/qdip-core/git/ref/heads/{branch}",
+            headers=headers,
+          )
+          with urllib.request.urlopen(req, timeout=15) as response:
+            ref = json.load(response)
+          assert ref["object"]["sha"] == os.environ["RR_CORE_SHA"], "RR branch HEAD changed: stale event"
+          print(f"RR_READY_SOURCE_SHA=PASS: dispatched PR #{n} at pinned Core SHA")
+          PY
+
+      - name: Checkout private QDIP backend at pinned SHA
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          ref: ${{ github.event.client_payload.backend_sha || inputs.backend_ref || 'dev' }}
+          path: backend
+          persist-credentials: false
+
+      - name: Checkout actual Observatory at pinned ref
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-web
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          ref: ${{ github.event.client_payload.observatory_sha || github.event.client_payload.observatory_ref || inputs.observatory_ref || 'dev' }}
+          path: observatory
+          persist-credentials: false
+
+      - name: Record exact source commit SHAs
+        shell: bash
+        run: |
+          mkdir -p suite/reports
+          printf 'QDIP_BACKEND_SHA=%s\n' "$(git -C backend rev-parse HEAD)" > suite/reports/commits.txt
+          printf 'QDIP_OBSERVATORY_SHA=%s\n' "$(git -C observatory rev-parse HEAD)" >> suite/reports/commits.txt
+          printf 'QDIP_E2E_SHA=%s\n' "$(git -C suite rev-parse HEAD)" >> suite/reports/commits.txt
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+          run_install: false
+
+      - name: Bootstrap real native MongoDB and persisted backend records
+        shell: bash
+        run: bash suite/scripts/bootstrap_native.sh
+
+      - name: Full Core canonical quality gate (Ruff, mypy, pytest, freeze evidence)
+        if: env.RR_E2E_ONLY != '1'
+        shell: bash
+        run: |
+          cd backend
+          python ../suite/scripts/safe_stage.py --timeout 1800 core-quality -- python -c 'from app.quality import main; main()'
+
+      - name: Verify Core signed-actor tests and Ruff for OIDC RR contract
+        if: env.RR_E2E_CONTRACT_MODE == 'rr-oidc-session-v1' && env.RR_E2E_ONLY != '1'
+        shell: bash
+        run: |
+          cd backend
+          python ../suite/scripts/safe_stage.py --timeout 200 rr-actor-unit -- python -m pytest -q tests/plugins/readiness_recovery/test_actor_assertion.py
+          python ../suite/scripts/safe_stage.py --timeout 200 rr-actor-ruff -- python -m ruff check app/api/v1/readiness_recovery.py app/plugins/readiness_recovery/actor_assertion.py tests/plugins/readiness_recovery/test_actor_assertion.py
+
+      - name: Run real RR HTTP, restart, SDK Worker and Chromium E2E
+        shell: bash
+        run: bash suite/scripts/run_real_e2e.sh
+
+      - name: Sanitized Chromium diagnostics on failure
+        if: failure()
+        run: python suite/scripts/report_browser_failures.py
+
+      - name: Scope-limited PASS
+        run: |
+          echo 'QDIP_REAL_NATIVE_E2E=PASS'
+          echo "RR_E2E_CONTRACT_MODE=$RR_E2E_CONTRACT_MODE"
+          echo 'RR_PRODUCT_VERDICT=NOT_QUALIFIED'
+          echo 'OIDC_PRODUCTION_AUTH=NOT_TESTED'
+          echo 'HIGH_AVAILABILITY_SLA=NOT_TESTED'
+
+      - name: Upload disposable RR viewport screenshot evidence (never real Zitadel screenshots)
+        if: always() && env.RR_E2E_CONTRACT_MODE == 'rr-oidc-session-v1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rr-oidc-isolated-responsive-browser-screenshots
+          path: observatory/test-results/**/rr-*-history.png
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload sanitized stage statuses only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qdip-e2e-phase-statuses
+          path: ${{ runner.temp }}/qdip-stage-results.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish sanitized evidence (no raw private logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qdip-native-e2e-evidence
+          path: |
+            suite/reports/commits.txt
+            suite/reports/http-e2e-summary.json
+            suite/reports/rr-plugin-contract-summary.json
+            suite/reports/sdk-e2e-summary.json
+            ${{ runner.temp }}/rr-http-metrics-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  finalize:
+    name: Record result without running private source code
+    needs: integration
+    if: always() && github.event.action == 'qdip-core-updated' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.suite_sha || github.sha }}
+          persist-credentials: false
+      - name: Fetch sanitized statuses (optional if bootstrap failed)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: qdip-e2e-phase-statuses
+          path: ${{ runner.temp }}/statuses
+      - name: Commit PASS/TEST_FAIL/INFRA_FAIL to durable watcher ledger
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          E2E_BRANCH: ${{ github.event.client_payload.backend_branch }}
+          E2E_SHA: ${{ github.event.client_payload.backend_sha }}
+          E2E_WEB_SHA: ${{ github.event.client_payload.observatory_sha }}
+          E2E_SUITE_SHA: ${{ github.event.client_payload.suite_sha }}
+          E2E_QUALIFICATION_KEY: ${{ github.event.client_payload.qualification_key }}
+          E2E_JOB_STATUS: ${{ needs.integration.result }}
+          E2E_PHASES_PATH: ${{ runner.temp }}/statuses/qdip-stage-results.jsonl
+        run: python scripts/report_run.py
+
+
+  serviceops-customer-mcp:
+    if: >-
+      github.event.repository.private == false &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.head_ref == 'test/152-serviceops-mcp-operations' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-customer-mcp'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned Core
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          ref: ${{ github.event_name == 'pull_request' && '2989f529b72bd8157a9c422c94bf27679d2a637b' || inputs.backend_ref }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: backend
+          persist-credentials: false
+      - name: Checkout pinned ServiceOps
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-serviceops
+          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && 'c30ce27c56d8188465b4246f95b8b5e8f16e4970' || github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: serviceops
+          persist-credentials: false
+      - name: Checkout pinned MCP
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-mcp
+          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: mcp
+          persist-credentials: false
+      - name: Record exact source SHAs
+        run: |
+          for repo in backend serviceops mcp suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Install existing product packages (redacted)
+        run: |
+          python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install .
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/worker serviceops-worker-install -- docker build --tag qdip-serviceops-mcp-e2e-worker:fixture .
+          python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
+      - name: Run focused MCP route protocol regressions
+        if: github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp'
+        run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp serviceops-mcp-regression -- node --test test/serviceops-customer.test.mjs
+      - name: Run focused ServiceOps regressions
+        run: python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
+      - name: Start existing isolated native Mongo
+        run: |
+          bash suite/scripts/install_mongo_native.sh
+          bash suite/scripts/start_mongo_native.sh
+      - name: Run actual MCP to ServiceOps to Core authorization
+        env:
+          SO_MCP_LIFECYCLE_E2E: ${{ (github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution') && '1' || '0' }}
+          SO_MCP_PRO_WORKER_E2E: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '1' || '0' }}
+          SO_MCP_TASK_EXECUTION_E2E: ${{ github.head_ref == 'test/owner-mcp-task-execution' && '1' || '0' }}
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops
+        run: |
+          cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
+          python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
+      - name: Run independent ServiceOps web checks
+        if: ${{ !cancelled() }}
+        run: |
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"
+      - name: Verify ServiceOps web build
+        if: ${{ !cancelled() }}
+        run: python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
+
+
+  serviceops-ro-data-preparation:
+    if: >-
+      github.event.repository.private == false &&
+      ((github.event_name == 'workflow_dispatch' &&
+        inputs.rr_contract_mode == 'ro-data-preparation' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/167-ro-base-address')) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/test/167-ro-base-address' &&
+        contains(github.event.head_commit.message, '[ro-data-prepare]')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [warsaw, krakow, poland, geocoder]
+    concurrency:
+      group: ro-data-preparation-${{ matrix.kind }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned RO data recipes
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: fc4371bd19505b9539d0e0601a5008aeb8471601
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: ro
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify artifact reuse and invalidation
+        run: python -m unittest discover -s suite/tests -p test_ro_data_images.py
+      - name: Verify actual resumable downloader and checksum rejection
+        if: matrix.kind == 'geocoder'
+        run: |
+          python suite/scripts/safe_stage.py --timeout 120 ro-depot-worker-regression -- env PYTHONPATH=ro/src python -m unittest discover -s ro/tests -p test_geocoder_download.py
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Prepare or reuse versioned public OSM data
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python suite/scripts/ro_data_images.py prepare --root ro --kind ${{ matrix.kind }} --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/${{ matrix.kind }}.json"
+      - name: Publish immutable digest manifest (metadata only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro-data-${{ matrix.kind }}
+          path: ${{ runner.temp }}/ro-data/${{ matrix.kind }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  serviceops-ro-sdk03:
+    if: >-
+      github.event.repository.private == false &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.head_ref == 'test/167-ro-base-address' || github.head_ref == 'fix/undefined-ro-data-release' || github.head_ref == 'test/173-ro-polish-consolidation' || github.head_ref == 'test/179-poland-only-ro' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-ro-sdk03' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/167-ro-base-address')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RO_POLAND_CONSOLIDATED: ${{ (github.head_ref == 'test/173-ro-polish-consolidation' || github.head_ref == 'test/179-poland-only-ro' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management') && '1' || '0' }}
+      RO_POLAND_ONLY: ${{ (github.head_ref == 'test/179-poland-only-ro' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management') && '1' || '0' }}
+      SO_MCP_ROUTE_E2E: ${{ (github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management') && '1' || '0' }}
+      SO_MCP_MANAGEMENT_E2E: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '1' || '0' }}
+      SO_MCP_CHECKOUT: ${{ github.workspace }}/mcp
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout independent suite
+        uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+      - name: Checkout pinned Core
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-core
+          ref: ${{ env.RO_POLAND_ONLY == '1' && '8c47b7227569132e1c20347f20a4e7953b4bee40' || 'eaa03bef8f8a6fa31fabc64c2450e8c6836c378f' }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: backend
+          persist-credentials: false
+      - name: Checkout pinned ServiceOps
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-serviceops
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || env.SO_MCP_ROUTE_E2E == '1' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (env.RO_POLAND_CONSOLIDATED == '1' && '8b83e4d4d5bde763c90cbbd57b6a199ea3416268' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2') }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: serviceops
+          persist-credentials: false
+      - name: Checkout pinned RO
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: ${{ env.RO_POLAND_ONLY == '1' && 'a192f1c7449cf176f269eee2d65e81cd76f04c94' || (env.RO_POLAND_CONSOLIDATED == '1' && '7de91b5c627191cbdfca3872c8af0f042eeacf53' || 'a49803e71780c8e4b375ce2f015c6758a009c0b5') }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: ro
+          persist-credentials: false
+      - name: Checkout pinned MCP route adapter
+        if: env.SO_MCP_ROUTE_E2E == '1'
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-mcp
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' }}
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: mcp
+          persist-credentials: false
+      - name: Record immutable candidate revisions
+        run: |
+          for repo in backend serviceops ro suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+          if [ "$SO_MCP_ROUTE_E2E" = 1 ]; then printf 'mcp='; git -C mcp rev-parse HEAD; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        if: env.SO_MCP_ROUTE_E2E == '1'
+        with:
+          node-version: '24.22.1'
+      - name: Build exact MCP route adapter on existing runner
+        if: env.SO_MCP_ROUTE_E2E == '1'
+        run: |
+          python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
+          cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
+      - name: Login to registry for immutable prepared data
+        if: env.RO_POLAND_CONSOLIDATED != '1'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Resolve prepared immutable data only (never build missing data)
+        if: env.RO_POLAND_CONSOLIDATED != '1'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -m unittest discover -s suite/tests -p test_ro_data_images.py
+          for kind in warsaw krakow; do
+            python suite/scripts/ro_data_images.py resolve --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
+          done
+      - name: Verify private RO release-assembly integrity regressions
+        run: |
+          python suite/scripts/safe_stage.py --timeout 120 ro-release-assembly-regression -- python -m unittest discover -s ro/tests -p test_ro_release_data.py
+      - name: Install existing ServiceOps package and disposable Mongo client
+        run: python suite/scripts/safe_stage.py --timeout 300 serviceops-install -- python -m pip install ./serviceops "pymongo>=4.9,<5"
+      - name: ServiceOps HTTP regression
+        run: python suite/scripts/safe_stage.py --timeout 180 serviceops-ro-regression -- python -m unittest discover -s serviceops/tests -p test_serviceops_app.py
+      - name: Verify field scheduling invariants
+        run: python suite/scripts/safe_stage.py --timeout 120 serviceops-ro-field-regression -- python -m unittest discover -s serviceops/tests -p test_ro_field_schedule.py
+      - name: Check actual ServiceOps startup before building RO images
+        run: python suite/scripts/safe_stage.py --timeout 90 serviceops-ro-startup -- python suite/scripts/serviceops_ro_e2e.py --check-so-startup
+      - name: Build actual Core provisioning API
+        run: python suite/scripts/safe_stage.py --timeout 900 ro-provisioner-image -- docker build -f backend/Dockerfile -t qdip-ro-provisioner-e2e backend
+      - name: Verify actual operator bootstrap before building routing images
+        run: python suite/scripts/safe_stage.py --timeout 120 ro-provisioner-bootstrap -- python suite/scripts/serviceops_ro_e2e.py ro backend --check-operator-bootstrap
+      - name: Build exact private ingress image
+        run: python suite/scripts/safe_stage.py --timeout 900 ro-ingress-image -- docker build -f backend/services/route_optimizer_worker/Dockerfile.sdk03-ingress -t qdip-ro-ingress-e2e backend
+      - name: Build actual RO Worker and existing TLS edge image
+        run: |
+          python suite/scripts/safe_stage.py --timeout 600 ro-worker-image -- docker build -f ro/services/route_optimizer_worker/Dockerfile -t qdip-ro-worker-e2e ro
+          python suite/scripts/safe_stage.py --timeout 300 ro-edge-image -- docker build -f ro/apps/demo/Dockerfile -t qdip-ro-edge-e2e ro
+      - name: RO depot resolver regression in actual Worker image
+        run: |
+          python suite/scripts/safe_stage.py --timeout 180 ro-depot-worker-regression -- docker run --rm --user 0 -v "$PWD/ro/tests/test_depot_address.py:/tmp/test_depot_address.py:ro" -v "$PWD/ro/tests/test_poland_coverage.py:/tmp/test_poland_coverage.py:ro" -v "$PWD/ro/src/qdip_route_optimizer/geocoder:/app/qdip_route_optimizer/geocoder:ro" qdip-ro-worker-e2e sh -c 'python -m pip install --no-cache-dir pytest && python -m pytest -q /tmp/test_depot_address.py /tmp/test_poland_coverage.py'
+      - name: Assemble actual city runtime images from prepared OSM data
+        if: env.RO_POLAND_CONSOLIDATED != '1'
+        run: |
+          for kind in warsaw krakow; do
+            python suite/scripts/ro_data_images.py build-runtime --root ro --kind "$kind" --revision "$RO_DATASET_REVISION" --manifest "$RUNNER_TEMP/ro-data/$kind.json"
+          done
+      - name: Build exact Railway national providers using public data releases
+        run: |
+          python suite/scripts/safe_stage.py --timeout 1200 ro-prepared-runtime -- docker build --progress=plain -f ro/services/route_optimizer_osrm/Dockerfile.poland-release --build-arg RO_DATA_RELEASE_TAG=ro-osm-poland-2c8de8de02dc32f9 --build-arg RO_DATA_RELEASE_MANIFEST_SHA256=d337cb0895d5746c30398be73b2bd418e0f1e23e78386f86176c09ae4d854ac2 -t qdip-ro-osrm-poland-e2e ro
+          python suite/scripts/safe_stage.py --timeout 1200 ro-prepared-runtime -- docker build --progress=plain -f ro/examples/route-optimizer/private-geocoder/Dockerfile.release --build-arg RO_DATA_RELEASE_TAG=ro-osm-geocoder-0a74acd66dd8692f --build-arg RO_DATA_RELEASE_MANIFEST_SHA256=e047ab0b6fb4ca8a2c085919cceb3271900103518673da27c0810881d6d1a276 -t qdip-ro-geocoder-qualified ro
+      - name: Verify actual packaged national index readiness
+        run: |
+          python suite/scripts/safe_stage.py --timeout 120 ro-prepared-index-ready -- docker run --rm --entrypoint python qdip-ro-geocoder-qualified -c 'import asyncio, os, secrets; os.environ["ROUTE_GEOCODER_TOKEN"] = secrets.token_hex(32); from qdip_route_optimizer.geocoder.api import ready; assert asyncio.run(ready()) == {"status": "ready"}'
+      - name: Run actual SO to TLS edge to authenticated RO SDK03 and OSRM
+        run: python suite/scripts/safe_stage.py --timeout 480 serviceops-ro-e2e -- python suite/scripts/serviceops_ro_e2e.py ro backend
+
+
+
   serviceops-rr:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/test/538-serviceops-quota-e2e'
+    if: >-
+      github.event.repository.private == false &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.head_ref == 'test/170-serviceops-rr' || github.head_ref == 'test/177-rr-web-ingress')) ||
+       (github.event_name == 'push' && (github.ref == 'refs/heads/test/177-rr-web-ingress' || github.ref == 'refs/heads/test/538-serviceops-quota-e2e')))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:
@@ -33,21 +597,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: cab816eb1cf70091c57777048d2834b82cce1759
+          ref: ${{ github.ref == 'refs/heads/test/538-serviceops-quota-e2e' && 'cab816eb1cf70091c57777048d2834b82cce1759' || '7bf2b63ed8b6dc92792a9e08422d24451488711d' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: 573dfa97c10cc13830948ea1dd43281fe1304441
+          ref: ${{ github.ref == 'refs/heads/test/538-serviceops-quota-e2e' && '573dfa97c10cc13830948ea1dd43281fe1304441' || '38aecdf32905d6f39a8fe83ac0c2d97eaaba4413' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-rr
-          ref: 179fede196e74d9118a0b4ac5059b0ab986b04e9
+          ref: ${{ github.ref == 'refs/heads/test/538-serviceops-quota-e2e' && '179fede196e74d9118a0b4ac5059b0ab986b04e9' || '452d7744916910f67479a3e4c15ee90f6ee5dab5' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: rr
           persist-credentials: false
@@ -65,6 +629,10 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install '.[test]'
           python suite/scripts/safe_stage.py --timeout 180 --cwd rr rr-serviceops-install -- python -m pip install -r requirements-dev.txt
+      - name: Scoped ServiceOps regressions and build
+        run: |
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops serviceops-rr-regression -- python -m unittest -v tests.test_inventory tests.test_material_import tests.test_rr_material_plan tests.test_serviceops_app.ModuleTests tests.test_serviceops_app.RRArtifactTests tests.test_feedback_reporting
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test -- --run src/dashboard/Plugins.test.tsx src/feedback/capture.test.ts && npm run build"
       - name: Build actual standalone RR web ingress
         run: |
           python suite/scripts/safe_stage.py --timeout 300 --cwd rr/web rr-serviceops-web-build -- bash -c "npx --yes pnpm@10.22.0 install --frozen-lockfile && npx --yes pnpm@10.22.0 exec vitest run src/lib/rr-serviceops-rewrites.vitest.test.ts && npx --yes pnpm@10.22.0 exec next build"
@@ -78,67 +646,65 @@ jobs:
         run: |
           python suite/scripts/safe_stage.py --timeout 300 serviceops-rr-e2e -- python suite/scripts/serviceops_rr_e2e.py backend rr
 
-  serviceops-customer-mcp:
-    if: github.event.repository.private == false && github.ref == 'refs/heads/test/538-serviceops-quota-e2e'
+  rr-sdk03-stateless:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/181-rr-stateless-registry'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rr_ci
+          POSTGRES_PASSWORD: rr_ci_ephemeral_only
+          POSTGRES_DB: rr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rr_ci -d rr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
-      - name: Checkout independent suite
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: suite
           persist-credentials: false
-      - name: Checkout pinned Core
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: cab816eb1cf70091c57777048d2834b82cce1759
+          ref: 81d479007e86e694b5c332a8fd2a108c43f67f00
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
-      - name: Checkout pinned ServiceOps
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          repository: qdip-ai/qdip-serviceops
-          ref: 573dfa97c10cc13830948ea1dd43281fe1304441
+          repository: qdip-ai/qdip-rr
+          ref: 179fede196e74d9118a0b4ac5059b0ab986b04e9
           token: ${{ secrets.QDIP_READ_TOKEN }}
-          path: serviceops
-          persist-credentials: false
-      - name: Checkout pinned MCP
-        uses: actions/checkout@v4
-        with:
-          repository: qdip-ai/qdip-mcp
-          ref: 2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04
-          token: ${{ secrets.QDIP_READ_TOKEN }}
-          path: mcp
+          path: rr
           persist-credentials: false
       - name: Record exact source SHAs
         run: |
-          for repo in backend serviceops mcp suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
+          for repo in backend rr suite; do printf '%s=' "$repo"; git -C "$repo" rev-parse HEAD; done
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.22.1'
-      - name: Install existing product packages (redacted)
+      - name: Install existing product packages
         run: |
           python suite/scripts/safe_stage.py --timeout 900 --cwd backend backend-install -- bash -c "python -m pip install -r requirements-platform.txt && python -m pip install '.[dev]' ./packages/qdip_remote_sdk"
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install .
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/worker serviceops-worker-install -- docker build --tag qdip-serviceops-mcp-e2e-worker:fixture .
-          python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
-      - name: Start existing isolated native Mongo
+          python suite/scripts/safe_stage.py --timeout 180 --cwd rr rr-serviceops-install -- python -m pip install -r requirements-dev.txt
+      - name: Start existing disposable native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
           bash suite/scripts/start_mongo_native.sh
-      - name: Run actual MCP to ServiceOps to Core authorization
+      - name: Real stateless RR to Kernel HTTP integration
         env:
-          SO_MCP_LIFECYCLE_E2E: '1'
-          SO_MCP_PRO_WORKER_E2E: '0'
-          SO_MCP_TASK_EXECUTION_E2E: '0'
-          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/rr
         run: |
-          cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
-          python suite/scripts/safe_stage.py --timeout 240 serviceops-mcp-e2e -- python suite/scripts/serviceops_mcp_e2e.py backend serviceops mcp
+          python suite/scripts/safe_stage.py --timeout 300 rr-stateless-e2e -- python suite/scripts/rr_stateless_e2e.py backend rr

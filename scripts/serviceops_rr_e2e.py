@@ -179,7 +179,7 @@ def run(backend, rr, temp):
 
         def headers(name, org=None):
             now = int(time.time())
-            claims = {"iss":ISSUER,"aud":PROJECT,"sub":"subject-"+name,"iat":now,"exp":now+600}
+            claims = {"iss":ISSUER,"aud":PROJECT,"sub":"subject-"+name,"client_id":"fixture-client","iat":now,"exp":now+600}
             return {"Authorization":"Bearer "+jwt.encode(claims,signer,algorithm="RS256"),
                     "X-Organization-ID":org or "tenant-"+name}
 
@@ -197,10 +197,10 @@ def run(backend, rr, temp):
                     print(f"SO_RR_HTTP_FAILURE={sys._getframe(1).f_lineno}:{response.status_code}:{status}",flush=True)
                     try:
                         detail=response.json()
-                        code=detail.get("code") or detail.get("error")
+                        code=detail.get("code") or detail.get("error") or detail.get("detail")
                         if isinstance(code,dict):
                             code=code.get("code")
-                        if isinstance(code,str) and code.isascii() and code.replace("_","").isalnum() and len(code)<=80:
+                        if isinstance(code,str) and code.isascii() and code.replace("_","").isalnum() and len(code)<=80 and code == code.upper():
                             print("SO_RR_ERROR_CODE="+code,flush=True)
                     except (ValueError,AttributeError):
                         pass
