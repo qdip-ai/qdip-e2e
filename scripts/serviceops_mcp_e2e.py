@@ -442,6 +442,7 @@ def scenario(core_path, so_path, mcp_path):
                 if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
                     setting = SO_URL + "/api/v1/mcp/customer-management"
                     check("a", False, audience="lifecycle-deny")
+                    check("a", False, audience="operations-denied")
                     assert http.put(setting, headers=headers("a"), json={"enabled": True}).status_code == 200
                     check("a", True, audience="lifecycle")
                     persisted = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
@@ -497,6 +498,10 @@ def scenario(core_path, so_path, mcp_path):
                     linked = next(row for row in orders.json() if row["subject"] == "MCP inventory asset fixture")
                     assert linked["asset_id"] == asset["id"]
                     print("SO_MCP_INVENTORY_ASSETS_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="operations")
+                    profile = http.get(SO_URL + "/api/v1/company/profile", headers=headers("a"))
+                    assert profile.status_code == 200 and profile.json()["name"] == "MCP operations fixture"
+                    print("SO_MCP_OPERATIONS_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

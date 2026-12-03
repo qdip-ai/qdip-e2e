@@ -175,7 +175,51 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
-  if (audience === 'inventory-assets') {
+  if (audience === 'operations' || audience === 'operations-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_operations','serviceops_operation_command','serviceops_compute'].every(t=>tools.includes(t)));
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_operations',arguments:{organization_id,resource,...extra}});
+    const write=(command,organization_id=org)=>client.callTool({name:'serviceops_operation_command',arguments:{organization_id,command}});
+    const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+    const ok=r=>{if(r.isError) console.log('SO_MCP_OPERATION_ERROR='+String(r.structuredContent?.error?.code||'UNKNOWN'));assert.notEqual(r.isError,true);return r.structuredContent.result;};
+    if (audience==='operations-denied') {
+      assert.equal((await read('company_profile')).isError,true);
+      assert.equal((await compute({action:'assignment_create'})).isError,true);
+    } else {
+      const profile=ok(await read('company_profile'));
+      const profileCommand={action:'save_profile',key:'fixture-ops-profile',etag:profile.etag,body:{name:'MCP operations fixture',address:'Krakow'}};
+      assert.equal((await write(profileCommand,foreign)).isError,true);
+      const saved=ok(await write(profileCommand));
+      assert.equal(saved.name,'MCP operations fixture');
+      assert.deepEqual(ok(await write(profileCommand)),saved);
+      assert.equal((await write({...profileCommand,key:'fixture-ops-stale'})).isError,true);
+      assert.equal(ok(await read('company_profile')).name,saved.name);
+      const workflows=(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).structuredContent.items;
+      const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+      assert(workflow);
+      const template=ok(await write({action:'repeat_template',body:{key:'fixture-repeat-template',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP recurring fixture'}}));
+      const templateId=template.id;
+      assert(templateId);
+      const schedule=ok(await write({action:'repeat_schedule',template_id:templateId,body:{key:'fixture-repeat-schedule',expected_revision:0,mode:'calendar',unit:'days',interval:30,start_date:'2026-12-07',local_time:'09:00',timezone:'Europe/Warsaw'}}));
+      assert.equal(schedule.revision,1);
+      assert.equal(ok(await read('repeat_schedule',{entity_id:templateId})).revision,1);
+      assert.equal((await read('repeat_schedule',{entity_id:templateId},foreign)).isError,true);
+      const draft=(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'fixture-ops-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP planned time fixture'}})).structuredContent.order;
+      const updated=ok(await write({action:'planned_minutes',order_id:draft.id,task_id:draft.tasks[0].id,body:{key:'fixture-planned',revision:draft.revision,planned_minutes:45}}));
+      assert.equal(updated.revision,draft.revision+1);
+      const upsellCommand={action:'upsell_service',key:'fixture-upsell',body:{name:'MCP upsell fixture',price_net_minor:10000,cost_minor:4000,duration_minutes:30}};
+      const upsell=ok(await write(upsellCommand));
+      assert(upsell.id);
+      assert.deepEqual(ok(await write(upsellCommand)),upsell);
+      assert(ok(await read('upsell_services')).some(row=>row.id===upsell.id));
+      for(const resource of ['plan','modules','operations_radar','operations_stats','bottlenecks','weekly_report','repeat_templates','repeat_calendar','repeat_reminders','repeat_opportunities','repeat_decisions','repeat_outcomes','mix_evidence','mix_decisions','upsell_outcomes','intake_settings','intake_requests','rr_requirements']) ok(await read(resource));
+      for(const resource of ['order_history','order_evidence','work_time','labor_cost','mix_cost','upsell_candidates']) ok(await read(resource,{entity_id:draft.id}));
+      assert.equal((await compute({action:'assignment_create'},foreign)).isError,true);
+      const proposal=ok(await compute({action:'assignment_create'}));
+      assert(['pending','nothing_to_assign','ok'].includes(proposal.status)||proposal.proposal_id||proposal.id);
+      console.log('SO_MCP_OPERATIONS_PROTOCOL=PASS');
+    }
+  } else if (audience === 'inventory-assets') {
     const tools=(await client.listTools()).tools.map(t=>t.name);
     assert(['serviceops_inventory','serviceops_inventory_command','serviceops_assets','serviceops_asset_command'].every(t=>tools.includes(t)));
     const read=(name,resource,extra={},organization_id=org)=>client.callTool({name,arguments:{organization_id,resource,...extra}});
