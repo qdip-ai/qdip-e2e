@@ -341,6 +341,10 @@ def main() -> int:
             print("SO_MCP_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
             lines = re.findall(r"^SO_MCP_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
             print("SO_MCP_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
+            js = re.findall(r"e2e-serviceops-customer\.mjs:([1-9][0-9]{0,3}):[0-9]+", source)
+            print("SO_MCP_PUBLIC_JS_LINES=" + ",".join(sorted(set(js), key=int)))
+            errors = re.findall(r"^SO_MCP_INVENTORY_ERROR=(FORBIDDEN|INVALID_REQUEST|INCOMPATIBLE_VERSION|INDETERMINATE|INTERNAL_ERROR|MCP_RATE_LIMITED|PLAN_USAGE_LIMIT|PLAN_FEATURE_REQUIRED|MCP_MANAGEMENT_DISABLED|REVISION_CONFLICT|INVALID_MATERIAL|INVALID_HISTORY|INSUFFICIENT_STOCK|MATERIALS_ALLOCATED|NOT_FOUND|INVALID_TRANSITION|UNKNOWN)$", source, re.MULTILINE)
+            print("SO_MCP_INVENTORY_ERROR=" + (errors[-1] if errors else "UNKNOWN"))
         elif (source.count("SERVICEOPS_MCP_CUSTOMER_E2E=PASS") != 1
               or source.count("SERVICEOPS_MCP_SETUP_E2E=PASS") != 1):
             status = "FAIL"

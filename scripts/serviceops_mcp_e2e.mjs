@@ -181,7 +181,18 @@ try {
     const read=(name,resource,extra={},organization_id=org)=>client.callTool({name,arguments:{organization_id,resource,...extra}});
     const write=(name,key,command,organization_id=org)=>client.callTool({name,arguments:{organization_id,key,command}});
     const inv='serviceops_inventory', assetTool='serviceops_assets', iw='serviceops_inventory_command', aw='serviceops_asset_command';
-    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const ok=result=>{
+      if(result.isError) {
+        const code=result.structuredContent?.error?.code;
+        const allowed=['FORBIDDEN','INVALID_REQUEST','INCOMPATIBLE_VERSION','INDETERMINATE','INTERNAL_ERROR',
+          'MCP_RATE_LIMITED','PLAN_USAGE_LIMIT','PLAN_FEATURE_REQUIRED','MCP_MANAGEMENT_DISABLED','REVISION_CONFLICT',
+          'INVALID_MATERIAL','INVALID_HISTORY','INSUFFICIENT_STOCK','MATERIALS_ALLOCATED','NOT_FOUND','INVALID_TRANSITION'];
+        console.log('SO_MCP_INVENTORY_ERROR='+(allowed.includes(code)?code:'UNKNOWN'));
+        const line=new Error().stack?.match(/e2e-serviceops-customer\.mjs:(\d+):\d+\)\s*$/m);
+        if(line) console.log('SO_MCP_INVENTORY_JS_LINE='+line[1]);
+      }
+      assert.notEqual(result.isError,true);return result.structuredContent;
+    };
     const item={action:'put_stock',sku:'MCP-PRIMARY',name:'Primary',unit:'pcs',on_hand:10,lead_time_days:2,expected_revision:0};
     assert.equal((await write(iw,'foreign-stock',item,foreign)).isError,true);
     const primary=ok(await write(iw,'primary-stock',item)).result;
