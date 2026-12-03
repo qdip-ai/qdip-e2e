@@ -177,13 +177,14 @@ def scenario(core_path, so_path, mcp_path):
         signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         jwt_public.write_bytes(signer.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        fixture_budget = "500" if os.environ.get("SO_MCP_TASK_EXECUTION_E2E") == "1" else "300"
         env = dict(os.environ, E2E_CERT=str(cert), E2E_TLS_KEY=str(tls_key),
             E2E_JWT_PUBLIC=str(jwt_public), SSL_CERT_FILE=str(cert), NODE_EXTRA_CA_CERTS=str(cert),
             # The synthetic matrix compresses multiple companies/providers into seconds.
             # Keep the limiter active but budget the fixture's aggregate write burst.
-            DIP_RATE_LIMIT_WRITE="300", DIP_RATE_LIMIT_READ="300",
+            DIP_RATE_LIMIT_WRITE=fixture_budget, DIP_RATE_LIMIT_READ=fixture_budget,
             # This runner also shares one pre-auth socket-peer bucket across all synthetic identities.
-            REMOTE_PREAUTH_REQUESTS_PER_MINUTE="300",
+            REMOTE_PREAUTH_REQUESTS_PER_MINUTE=fixture_budget,
             MONGODB_URL=MONGO, API_KEY=secrets.token_hex(32), ZITADEL_ISSUER=ISSUER,
             ZITADEL_PROJECT_ID=MCP_PROJECT, ZITADEL_INTROSPECTION_CLIENT_ID="fixture",
             ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture",

@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/owner-mcp-task-execution' && '6cdc1229ff9ce2c0d8749d654309afad13248662' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          ref: ${{ github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -358,6 +358,7 @@ jobs:
       - name: Run actual MCP to ServiceOps to Core authorization
         env:
           SO_MCP_LIFECYCLE_E2E: ${{ (github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution') && '1' || '0' }}
+          SO_MCP_TASK_EXECUTION_E2E: ${{ github.head_ref == 'test/owner-mcp-task-execution' && '1' || '0' }}
           PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops
         run: |
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs

@@ -542,29 +542,31 @@ try {
       assert.deepEqual(second.definition,secondDef);
       assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
       console.log('SO_MCP_WORKFLOW_PROTOCOL=PASS');
-      let execution=ok(await create({organization_id:org,key:'fixture-execution-order',subject:'MCP awaiting acceptance',
-        customer_id:'client-a',workflow_version_id:first.id})).order;
-      execution=ok(await command(execution,'confirm')).order;
-      const task_id=execution.tasks[0].id;
-      execution=ok(await command(execution,'assign',{task_id,worker_id:'worker-a'})).order;
-      const assignment_id=execution.assignments[0].id;
-      const taskCommand=()=>({task_id,assignment_id,task_revision:execution.tasks[0].revision});
-      assert.equal((await command(execution,'start_task',taskCommand(),foreign)).isError,true);
-      assert.equal((await command(execution,'start_task',{...taskCommand(),task_revision:999})).structuredContent.error.code,'REVISION_CONFLICT');
-      execution=ok(await command(execution,'start_task',taskCommand())).order;
-      assert.equal(execution.tasks[0].state,'in_progress');
-      assert.equal((await command(execution,'submit_task',{...taskCommand(),checks:[]})).structuredContent.error.code,'INCOMPLETE_CHECKLIST');
-      const submitted=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
-      const replay=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
-      execution=ok(submitted).order;
-      assert.deepEqual(ok(replay).order,execution);
-      assert.equal(execution.tasks[0].state,'submitted');
-      execution=ok(await command(execution,'accept_task',{task_id})).order;
-      execution=ok(await command(execution,'handover')).order;
-      assert.equal(execution.state,'awaiting_acceptance');
-      const reread=await client.callTool({name:'serviceops_order_details',arguments:{organization_id:org,order_id:execution.id}});
-      assert.equal(ok(reread).order.state,'awaiting_acceptance');
-      console.log('SO_MCP_TASK_AWAITING_ACCEPTANCE=PASS');
+      if (process.env.SO_MCP_TASK_EXECUTION_E2E === '1') {
+        let execution=ok(await create({organization_id:org,key:'fixture-execution-order',subject:'MCP awaiting acceptance',
+          customer_id:'client-a',workflow_version_id:first.id})).order;
+        execution=ok(await command(execution,'confirm')).order;
+        const task_id=execution.tasks[0].id;
+        execution=ok(await command(execution,'assign',{task_id,worker_id:'worker-a'})).order;
+        const assignment_id=execution.assignments[0].id;
+        const taskCommand=()=>({task_id,assignment_id,task_revision:execution.tasks[0].revision});
+        assert.equal((await command(execution,'start_task',taskCommand(),foreign)).isError,true);
+        assert.equal((await command(execution,'start_task',{...taskCommand(),task_revision:999})).structuredContent.error.code,'REVISION_CONFLICT');
+        execution=ok(await command(execution,'start_task',taskCommand())).order;
+        assert.equal(execution.tasks[0].state,'in_progress');
+        assert.equal((await command(execution,'submit_task',{...taskCommand(),checks:[]})).structuredContent.error.code,'INCOMPLETE_CHECKLIST');
+        const submitted=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
+        const replay=await command(execution,'submit_task',{...taskCommand(),checks:['inspection']});
+        execution=ok(submitted).order;
+        assert.deepEqual(ok(replay).order,execution);
+        assert.equal(execution.tasks[0].state,'submitted');
+        execution=ok(await command(execution,'accept_task',{task_id})).order;
+        execution=ok(await command(execution,'handover')).order;
+        assert.equal(execution.state,'awaiting_acceptance');
+        const reread=await client.callTool({name:'serviceops_order_details',arguments:{organization_id:org,order_id:execution.id}});
+        assert.equal(ok(reread).order.state,'awaiting_acceptance');
+        console.log('SO_MCP_TASK_AWAITING_ACCEPTANCE=PASS');
+      }
     }
   } else {
   console.log("SO_MCP_ASSERT=GENERIC_DENIAL");
