@@ -339,6 +339,8 @@ def main() -> int:
         print("SO_MCP_UPSTREAM_HTTP=" + ",".join(upstream[-12:]))
         if status != "PASS":
             print("SO_MCP_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
+            lines = re.findall(r"^SO_MCP_PUBLIC_TEST_LINE=([1-9][0-9]{0,3})$", source, re.MULTILINE)
+            print("SO_MCP_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
         elif (source.count("SERVICEOPS_MCP_CUSTOMER_E2E=PASS") != 1
               or source.count("SERVICEOPS_MCP_SETUP_E2E=PASS") != 1):
             status = "FAIL"
