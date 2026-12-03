@@ -352,7 +352,8 @@ def main() -> int:
                            "SO_MCP_CATALOG_PROTOCOL=PASS", "SO_MCP_CATALOG_PERSISTED=PASS",
                            "SO_MCP_WORKFLOW_PROTOCOL=PASS", "SO_MCP_WORKFLOW_PERSISTED=PASS",
                            "SO_MCP_REVENUE_PROTOCOL=PASS", "SO_MCP_REVENUE_PERSISTED=PASS",
-                           "SO_MCP_PROFIT_PROTOCOL=PASS", "SO_MCP_PROFIT_PERSISTED=PASS")
+                           "SO_MCP_PROFIT_PROTOCOL=PASS", "SO_MCP_PROFIT_PERSISTED=PASS",
+                           "SO_MCP_INVENTORY_ASSETS_PROTOCOL=PASS", "SO_MCP_INVENTORY_ASSETS_PERSISTED=PASS")
                 if any(source.count(marker) != 1 for marker in markers):
                     status = "FAIL"
                 else:
@@ -388,6 +389,7 @@ def main() -> int:
                  "test_management_workflow_draft_publish_is_versioned_and_idempotent",
                  "test_management_revenue_respects_entitlement_and_exact_money",
                  "test_management_profit_options_and_preview_apply_preserve_commitments",
+                 "test_management_inventory_and_assets_reuse_domain_transactions",
                  "test_route_preview_requires_live_customer_authorization_and_both_quotas",
                  "test_route_quota_reservation_is_atomic_across_connections",
                  "test_workload_and_assignment_preview_are_read_only_and_tenant_scoped",

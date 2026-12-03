@@ -483,6 +483,20 @@ def scenario(core_path, so_path, mcp_path):
                     assert len(selected) == 1 and selected[0]["state"] == "open"
                     assert selected[0]["scheduled_at"] == "2026-12-07T10:00:00+01:00"
                     print("SO_MCP_PROFIT_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="inventory-assets")
+                    inventory = http.get(SO_URL + "/api/v1/inventory", headers=headers("a"))
+                    assert inventory.status_code == 200
+                    stock = next(row for row in inventory.json() if row["sku"] == "MCP-ALT")
+                    assert stock["on_hand"] == 10 and stock["reserved"] == 0
+                    assets = http.get(SO_URL + "/api/v1/assets", headers=headers("a"))
+                    assert assets.status_code == 200
+                    asset = next(row for row in assets.json() if row["name"] == "MCP asset renamed")
+                    assert asset["revision"] == 2 and asset["customer_id"] == "client-a"
+                    orders = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert orders.status_code == 200
+                    linked = next(row for row in orders.json() if row["subject"] == "MCP inventory asset fixture")
+                    assert linked["asset_id"] == asset["id"]
+                    print("SO_MCP_INVENTORY_ASSETS_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

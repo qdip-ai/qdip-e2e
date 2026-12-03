@@ -175,7 +175,54 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
-  if (audience === 'profit' || audience === 'profit-plan-denied') {
+  if (audience === 'inventory-assets') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_inventory','serviceops_inventory_command','serviceops_assets','serviceops_asset_command'].every(t=>tools.includes(t)));
+    const read=(name,resource,extra={},organization_id=org)=>client.callTool({name,arguments:{organization_id,resource,...extra}});
+    const write=(name,key,command,organization_id=org)=>client.callTool({name,arguments:{organization_id,key,command}});
+    const inv='serviceops_inventory', assetTool='serviceops_assets', iw='serviceops_inventory_command', aw='serviceops_asset_command';
+    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const item={action:'put_stock',sku:'MCP-PRIMARY',name:'Primary',unit:'pcs',on_hand:10,lead_time_days:2,expected_revision:0};
+    assert.equal((await write(iw,'foreign-stock',item,foreign)).isError,true);
+    const primary=ok(await write(iw,'primary-stock',item)).result;
+    assert.deepEqual(ok(await write(iw,'primary-stock',item)).result,primary);
+    const alt=ok(await write(iw,'alt-stock',{...item,sku:'MCP-ALT',name:'Alternate'})).result;
+    const substitute={action:'put_substitute',sku:primary.sku,alternate_sku:alt.sku,primary_units:1,alternate_units:1,
+      priority:1,cost_cents_per_lot:0,compatibility:'Explicit fixture compatibility',expected_revision:primary.revision};
+    const rule=ok(await write(iw,'approve-substitute',substitute)).result;
+    assert.deepEqual(ok(await write(iw,'approve-substitute',substitute)).result,rule);
+    assert.equal(ok(await read(inv,'substitutes',{sku:primary.sku})).result[0].alternate_sku,alt.sku);
+    const day=new Date(Date.now()-86400000*2).toISOString().slice(0,10);
+    const imported=ok(await write(iw,'usage-history',{action:'import_history',sku:primary.sku,expected_revision:rule.revision,history:[{day,units:2}]})).result;
+    assert.equal(imported.inserted,1);
+    assert(ok(await read(inv,'history',{sku:primary.sku})).result.history.some(x=>x.day===day&&x.units===2));
+    const workflows=ok(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).items;
+    const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+    let order=ok(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'inventory-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP inventory asset fixture'}})).order;
+    const task_id=order.tasks[0].id;
+    const materials=(action,extra={})=>({action,order_id:order.id,task_id,revision:order.revision,...extra});
+    order=ok(await write(iw,'require-material',materials('set_requirements',{requirements:{[primary.sku]:3}}))).result;
+    order=ok(await write(iw,'substitute-material',materials('apply_substitutions',{selections:{[primary.sku]:alt.sku},expected_stock_revisions:{[primary.sku]:imported.revision}}))).result;
+    order=ok(await write(iw,'reserve-material',materials('reserve'))).result;
+    assert.equal(ok(await read(inv,'materials',{order_id:order.id})).result[0].reserved,3);
+    const stock=ok(await read(inv,'stock')).result.find(row=>row.sku===alt.sku);
+    assert.equal(stock.available,7);
+    assert.equal((await write(iw,'understock',{...item,sku:alt.sku,name:alt.name,expected_revision:stock.revision,on_hand:2})).structuredContent.error.code,'INSUFFICIENT_STOCK');
+    order=ok(await write(iw,'release-material',materials('release'))).result;
+    assert.equal(ok(await read(inv,'materials',{order_id:order.id})).result[0].reserved,0);
+    const assetInput={action:'create_asset',customer_id:'client-a',name:'MCP asset fixture',kind:'vehicle',identifiers:{vin:'MCPTEST'},metadata:{}};
+    const asset=ok(await write(aw,'asset-create',assetInput)).result;
+    assert.deepEqual(ok(await write(aw,'asset-create',assetInput)).result,asset);
+    assert.equal((await read(assetTool,'detail',{asset_id:asset.id},foreign)).isError,true);
+    const updated=ok(await write(aw,'asset-update',{action:'update_asset',asset_id:asset.id,expected_revision:1,name:'MCP asset renamed',kind:asset.kind,identifiers:asset.identifiers,metadata:{}})).result;
+    assert.equal(updated.revision,2);
+    assert.deepEqual(ok(await read(assetTool,'detail',{asset_id:asset.id})).result,updated);
+    order=ok(await write(aw,'asset-associate',{action:'set_order_asset',order_id:order.id,revision:order.revision,asset_id:asset.id})).result;
+    assert.equal(order.asset_id,asset.id);
+    assert.equal(ok(await read(assetTool,'history',{asset_id:asset.id})).result.items.length,0);
+    assert.equal((await write(aw,'premature-warranty',{action:'record_warranty',asset_id:asset.id,order_id:order.id,expected_revision:0,terms:'Fixture',starts_on:'2026-12-07',ends_on:'2027-12-07'})).isError,true);
+    console.log('SO_MCP_INVENTORY_ASSETS_PROTOCOL=PASS');
+  } else if (audience === 'profit' || audience === 'profit-plan-denied') {
     const tools=(await client.listTools()).tools.map(t=>t.name);
     assert(['serviceops_profit_options','serviceops_profit_preview','serviceops_profit_command'].every(t=>tools.includes(t)));
     const options=(organization_id=org)=>client.callTool({name:'serviceops_profit_options',arguments:{organization_id}});
