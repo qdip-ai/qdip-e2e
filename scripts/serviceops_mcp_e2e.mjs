@@ -177,7 +177,9 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
 try {
   if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
     const tools = (await client.listTools()).tools.map(t=>t.name);
-    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command','serviceops_catalog_details','serviceops_catalog_command'].every(t=>tools.includes(t)));
+    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command','serviceops_catalog_details','serviceops_catalog_command','serviceops_workflow_details','serviceops_workflow_command'].every(t=>tools.includes(t)));
+    const workflowRead=(organization_id,kind,entity_id)=>client.callTool({name:'serviceops_workflow_details',arguments:{organization_id,kind,entity_id}});
+    const workflowWrite=(key,command,organization_id=org)=>client.callTool({name:'serviceops_workflow_command',arguments:{organization_id,key,command}});
     const catalogDetails = (organization_id,resource,entity_id) => client.callTool({name:'serviceops_catalog_details',arguments:{organization_id,resource,entity_id}});
     const catalogWrite = (key,command,organization_id=org) => client.callTool({name:'serviceops_catalog_command',arguments:{organization_id,key,command}});
     const catalog = (organization_id,resource) => client.callTool({name:'serviceops_catalog',arguments:{organization_id,resource}});
@@ -188,6 +190,7 @@ try {
     if (audience === 'lifecycle-deny') {
       assert.equal((await catalog(org,'customers')).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
       assert.equal((await catalogWrite('denied',{action:'create_customer',name:'Denied'})).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await workflowWrite('denied-workflow',{action:'create_draft',workflow_id:'denied'})).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
       assert.equal((await create({organization_id:org,key:'denied',subject:'denied',customer_id:'client-a',workflow_version_id:'denied'})).isError,true);
     } else {
       const newCustomer={action:'create_customer',name:'MCP catalog fixture',email:'fixture@example.test'};
@@ -240,6 +243,37 @@ try {
       assert.equal(order.state,'cancelled');
       assert.equal(order.assignments[0].status,'ended');
       console.log('SO_MCP_LIFECYCLE_PROTOCOL=PASS');
+      const workflow_id='mcp-workflow-fixture';
+      const createDraft={action:'create_draft',workflow_id};
+      const draft=ok(await workflowWrite('workflow-create',createDraft));
+      assert.deepEqual(ok(await workflowWrite('workflow-create',createDraft)),draft);
+      assert.deepEqual(ok(await workflowRead(org,'draft',workflow_id)),draft);
+      assert.equal((await workflowRead(foreign,'draft',workflow_id)).isError,true);
+      assert.equal((await workflowWrite('foreign-draft',createDraft,foreign)).isError,true);
+      assert.equal((await workflowWrite('empty-publish',{action:'publish_draft',workflow_id,revision:1})).structuredContent.error.code,'INVALID_WORKFLOW');
+      const definition={name:'MCP workflow fixture',stages:[{id:'stage'}],tasks:[{id:'task',stage_id:'stage'}]};
+      const edit={action:'edit_draft',workflow_id,revision:1,definition};
+      const edited=ok(await workflowWrite('workflow-edit',edit));
+      assert.equal(edited.revision,2);
+      assert.equal((await workflowWrite('stale-edit',edit)).structuredContent.error.code,'REVISION_CONFLICT');
+      const drafts=ok(await catalog(org,'workflow_drafts'));
+      assert(drafts.items.some(x=>x.id===workflow_id&&x.revision===2));
+      const publish={action:'publish_draft',workflow_id,revision:2};
+      const first=ok(await workflowWrite('workflow-publish',publish));
+      assert.equal(first.version,1);
+      assert.deepEqual(first.definition,definition);
+      assert.deepEqual(ok(await workflowWrite('workflow-publish',publish)),first);
+      assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
+      assert.equal((await workflowRead(org,'draft',workflow_id)).isError,true);
+      const cloned=ok(await workflowWrite('workflow-clone',{...createDraft,from_version_id:first.id}));
+      assert.deepEqual(cloned.definition,definition);
+      const secondDef={...definition,name:'MCP workflow fixture v2'};
+      ok(await workflowWrite('workflow-edit-v2',{...edit,definition:secondDef}));
+      const second=ok(await workflowWrite('workflow-publish-v2',publish));
+      assert.equal(second.version,2);
+      assert.deepEqual(second.definition,secondDef);
+      assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
+      console.log('SO_MCP_WORKFLOW_PROTOCOL=PASS');
     }
   } else {
   console.log("SO_MCP_ASSERT=GENERIC_DENIAL");

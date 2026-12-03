@@ -459,6 +459,12 @@ def scenario(core_path, so_path, mcp_path):
                     assert columns.status_code == 200
                     assert not any(c["name"] == "MCP column renamed" for c in columns.json())
                     print("SO_MCP_CATALOG_PERSISTED=PASS", flush=True)
+                    workflows = http.get(SO_URL + "/api/v1/workflows", headers=headers("a"))
+                    assert workflows.status_code == 200
+                    versions = sorted([w for w in workflows.json() if w["workflow_id"] == "mcp-workflow-fixture"], key=lambda w: w["version"])
+                    assert [w["version"] for w in versions] == [1, 2]
+                    assert [w["definition"]["name"] for w in versions] == ["MCP workflow fixture", "MCP workflow fixture v2"]
+                    print("SO_MCP_WORKFLOW_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)
