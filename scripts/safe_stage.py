@@ -347,6 +347,13 @@ def main() -> int:
         else:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
+            if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
+                markers = ("SO_MCP_LIFECYCLE_PROTOCOL=PASS", "SO_MCP_LIFECYCLE_PERSISTED=PASS")
+                if any(source.count(marker) != 1 for marker in markers):
+                    status = "FAIL"
+                else:
+                    for marker in markers:
+                        print(marker)
     if args.stage in {"ro-provisioner-bootstrap", "serviceops-ro-e2e"} and path.exists():
         source = path.read_text(encoding="utf-8", errors="replace")
         phases = re.findall(r"^SO_RO_BOOTSTRAP_PHASE=(ORG|LEASE_ACQUIRE|LEASE_ASSERT|LEASE_RELEASE|LIST|ISSUE|AUTH_PROBE|REVOKE)$", source, re.MULTILINE)
@@ -367,6 +374,7 @@ def main() -> int:
         source = path.read_text(encoding="utf-8", errors="replace")
         cases = re.findall(r"^(?:FAIL|ERROR): (test_[a-z0-9_]+) \((?:tests\.)?test_mcp_customer\.McpCustomerTests\.", source, re.MULTILINE)
         known = {"test_management_order_patch_requires_explicit_owner_consent_and_revision",
+                 "test_management_order_lifecycle_uses_canonical_commands",
                  "test_route_preview_requires_live_customer_authorization_and_both_quotas",
                  "test_route_quota_reservation_is_atomic_across_connections",
                  "test_workload_and_assignment_preview_are_read_only_and_tenant_scoped",

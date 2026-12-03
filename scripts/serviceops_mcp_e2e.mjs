@@ -175,6 +175,43 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
+  if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
+    const tools = (await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command'].every(t=>tools.includes(t)));
+    const catalog = (organization_id,resource) => client.callTool({name:'serviceops_catalog',arguments:{organization_id,resource}});
+    const create = args => client.callTool({name:'serviceops_create_order',arguments:args});
+    const command = (order,action,extra={}) => client.callTool({name:'serviceops_order_command',arguments:{
+      organization_id:org,order_id:order.id,revision:order.revision,key:'fixture-'+action+'-'+order.revision,command:{action,...extra}}});
+    const ok = result => { assert.notEqual(result.isError,true); return result.structuredContent; };
+    if (audience === 'lifecycle-deny') {
+      assert.equal((await catalog(org,'customers')).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await create({organization_id:org,key:'denied',subject:'denied',customer_id:'client-a',workflow_version_id:'denied'})).isError,true);
+    } else {
+      const customers=ok(await catalog(org,'customers'));
+      const workflows=ok(await catalog(org,'workflows'));
+      const workers=ok(await catalog(org,'workers'));
+      assert(customers.items.some(x=>x.id==='client-a'));
+      assert(workers.items.some(x=>x.id==='worker-a'));
+      assert.equal((await catalog(foreign,'customers')).isError,true);
+      const input={organization_id:org,key:'fixture-lifecycle-create',subject:'MCP lifecycle fixture',
+        customer_id:'client-a',workflow_version_id:workflows.items[0].id};
+      assert.equal((await create({...input,organization_id:foreign})).isError,true);
+      let order=ok(await create(input)).order;
+      assert.equal(order.state,'draft');
+      assert.deepEqual(ok(await create(input)).order,order);
+      order=ok(await command(order,'confirm')).order;
+      assert.equal(order.state,'open');
+      const task=order.tasks[0].id;
+      assert.equal((await command(order,'assign',{task_id:task,worker_id:'worker-b'})).isError,true);
+      order=ok(await command(order,'assign',{task_id:task,worker_id:'worker-a'})).order;
+      assert.equal(order.assignments[0].worker_membership_id,'worker-a');
+      assert.equal((await command({...order,revision:order.revision-1},'cancel',{reason:'stale'})).structuredContent.error.code,'REVISION_CONFLICT');
+      order=ok(await command(order,'cancel',{reason:'fixture complete'})).order;
+      assert.equal(order.state,'cancelled');
+      assert.equal(order.assignments[0].status,'ended');
+      console.log('SO_MCP_LIFECYCLE_PROTOCOL=PASS');
+    }
+  } else {
   console.log("SO_MCP_ASSERT=GENERIC_DENIAL");
   const generic = await client.callTool({name:'qdip_list_capabilities',arguments:{}});
   assert.equal(generic.isError,true);
@@ -242,6 +279,7 @@ try {
   console.log('SO_MCP_ASSERT=FOREIGN_PREVIEW');
   assert.equal((await preview(foreign)).isError,true);
   console.log('SO_MCP_ASSERT=COMPLETE');
+  }
 } finally {
   await client.close();
   await app.close();

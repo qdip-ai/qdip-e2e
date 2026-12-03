@@ -437,6 +437,19 @@ def scenario(core_path, so_path, mcp_path):
                 finally:
                     store.close()
                 print("SO_MCP_PHASE=READ_ONLY_KERNEL_PREVIEW", flush=True)
+                if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
+                    setting = SO_URL + "/api/v1/mcp/customer-management"
+                    check("a", False, audience="lifecycle-deny")
+                    assert http.put(setting, headers=headers("a"), json={"enabled": True}).status_code == 200
+                    check("a", True, audience="lifecycle")
+                    persisted = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert persisted.status_code == 200
+                    created = [order for order in persisted.json() if order["subject"] == "MCP lifecycle fixture"]
+                    assert len(created) == 1 and created[0]["state"] == "cancelled"
+                    assert len(created[0]["assignments"]) == 1 and created[0]["assignments"][0]["status"] == "ended"
+                    assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
+                    check("a", False, audience="lifecycle-deny")
+                    print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         except Exception:
