@@ -597,7 +597,11 @@ def scenario(core_path, so_path, mcp_path):
                                 "assignment_id": assignment["id"], "task_revision": order["tasks"][0]["revision"]}
 
                     consent = "/mcp/worker-access"
-                    worker_pay("business")
+                    store = ServiceOpsCore(env["SERVICEOPS_DB_PATH"])
+                    try:
+                        plans.start_trial(store, "tenant-worker", "fixture", "start")
+                    finally:
+                        store.close()
                     assert owner_api("PUT", "/mcp/customer-connection", {"enabled": True}) == {"enabled": True}
                     own, other = assign("self"), assign("colleague")
                     worker_env = dict(env, E2E_WORKER_BEARER=worker_token, E2E_WORKER_NOTE=note,
@@ -609,14 +613,27 @@ def scenario(core_path, so_path, mcp_path):
                         subprocess.run(["node", "test/e2e-serviceops-customer.mjs", "pro-worker", mode],
                                        cwd=mcp_path, env=worker_env, check=True)
 
-                    owner_api("PUT", consent, {"enabled": True}, status=403)
-                    worker_probe("non-pro")
-                    worker_pay("pro")
-                    assert owner_api("PUT", "/mcp/customer-management", {"enabled": True}) == {"enabled": True}
                     assert owner_api("GET", consent) == {"enabled": False}
                     worker_probe("off")
                     assert owner_api("PUT", consent, {"enabled": True}) == {"enabled": True}
-                    worker_probe("allowed")
+                    worker_probe("trial")
+                    started_order = owner_api("GET", f"/orders/{own['order_id']}")
+                    assert started_order["tasks"][0]["revision"] == own["task_revision"] + 1
+                    own["task_revision"] = started_order["tasks"][0]["revision"]
+                    worker_env["E2E_WORKER_OWN_ASSIGNMENT"] = json.dumps(own)
+                    expire("trial_ends_at", "tenant-worker")
+                    worker_probe("expired-trial")
+                    owner_api("PUT", consent, {"enabled": True}, status=403)
+                    for plan in ("start", "business"):
+                        worker_pay(plan)
+                        owner_api("PUT", consent, {"enabled": True}, status=403)
+                        worker_probe(plan)
+                    worker_pay("pro")
+                    assert owner_api("PUT", "/mcp/customer-management", {"enabled": True}) == {"enabled": True}
+                    assert owner_api("GET", consent) == {"enabled": False}
+                    worker_probe("pro-off")
+                    assert owner_api("PUT", consent, {"enabled": True}) == {"enabled": True}
+                    worker_probe("pro")
                     history = owner_api("GET", f"/orders/{own['order_id']}/history")
                     submissions = [event for event in history if event["type"] == "task_submission_recorded"]
                     assert len(submissions) == 1 and submissions[0]["actor"] == "e2e-worker-self"
@@ -626,6 +643,9 @@ def scenario(core_path, so_path, mcp_path):
                     assert not any(event["type"] == "task_submission_recorded" for event in other_history)
                     assert owner_api("PUT", consent, {"enabled": False}) == {"enabled": False}
                     worker_probe("revoked")
+                    assert owner_api("PUT", consent, {"enabled": True}) == {"enabled": True}
+                    expire("paid_ends_at", "tenant-worker")
+                    worker_probe("expired-pro")
                     print("SERVICEOPS_PRO_WORKER_MCP_E2E=PASS", flush=True)
                     print("SERVICEOPS_WORKER_LIVE_ZITADEL_AND_MOBILE=NOT_TESTED", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")

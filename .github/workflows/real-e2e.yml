@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '438e6643bbe7ef60bfcbe24d3c60fe3daa64a72a' || github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && 'c30ce27c56d8188465b4246f95b8b5e8f16e4970' || github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -327,7 +327,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && 'db6eb062ca963aeb844b2fc8811595a1346d5de0' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
+          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
