@@ -440,7 +440,6 @@ def scenario(core_path, so_path, mcp_path):
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         except Exception:
-            import re
             if so_log.exists():
                 statuses = re.findall(r"^SO_MCP_(?:CORE_PRINCIPAL|KERNEL)_HTTP=[1-5][0-9]{2}$", so_log.read_text(), re.MULTILINE)
                 for status in statuses[-12:]:
