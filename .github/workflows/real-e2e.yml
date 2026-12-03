@@ -352,7 +352,9 @@ jobs:
       - name: Run focused ServiceOps regressions and build
         run: |
           python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c "npm ci && npm test && npm run build"
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
       - name: Start existing isolated native Mongo
         run: |
           bash suite/scripts/install_mongo_native.sh
