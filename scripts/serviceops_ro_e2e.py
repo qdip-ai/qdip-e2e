@@ -616,6 +616,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                     "X-Organization-ID": org or f"tenant-{name}"}
 
         def check_mcp(name, mode):
+            print("SO_MCP_ROUTE_MODE=" + name + ":" + mode, flush=True)
             env = dict(os.environ, NODE_EXTRA_CA_CERTS=str(cert), MCP_RESOURCE_URL=MCP_RESOURCE,
                        ZITADEL_ISSUER=ISSUER, MCP_OAUTH_PROFILE="zitadel_project_roles",
                        MCP_ZITADEL_PROJECT_ID=MCP_PROJECT, MCP_ZITADEL_ORGANIZATION_ID="101",

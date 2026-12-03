@@ -362,6 +362,27 @@ def main() -> int:
                 print("SO_RO_OPERATOR_BOOTSTRAP=PASS")
             else:
                 status = "FAIL"
+    if args.stage == "serviceops-mcp-regression" and status != "PASS" and path.exists():
+        # Only known test identifiers, source line numbers and fixed status codes.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        cases = re.findall(r"^(?:FAIL|ERROR): (test_[a-z0-9_]+) \((?:tests\.)?test_mcp_customer\.McpCustomerTests\.", source, re.MULTILINE)
+        known = {"test_management_order_patch_requires_explicit_owner_consent_and_revision",
+                 "test_route_preview_requires_live_customer_authorization_and_both_quotas",
+                 "test_route_quota_reservation_is_atomic_across_connections",
+                 "test_workload_and_assignment_preview_are_read_only_and_tenant_scoped",
+                 "test_empty_assignment_preview_does_not_invoke_kernel",
+                 "test_company_summary_is_authorized_from_live_core_identity",
+                 "test_revocation_plan_and_live_token_denial",
+                 "test_paid_period_ends_and_renews_without_new_oauth_session",
+                 "test_connection_proof_is_current_owner_company_and_provider_specific",
+                 "test_expired_plan_and_unconfigured_provider_block_status",
+                 "test_setup_returns_only_registered_public_parameters_for_owner",
+                 "test_setup_rejects_bad_metadata_and_ambiguous_clients"}
+        lines = re.findall(r'File "[^"\n]*test_mcp_customer\.py", line ([1-9][0-9]{0,3})\b', source)
+        http = re.findall(r"AssertionError: ([1-5][0-9]{2}) != ([1-5][0-9]{2})\s*:", source)
+        print("SO_MCP_FAILED_CASES=" + ",".join(sorted(set(cases) & known)))
+        print("SO_MCP_FAILED_LINES=" + ",".join(sorted(set(lines), key=int)))
+        print("SO_MCP_HTTP_MISMATCH=" + ",".join(a + ":" + b for a,b in http))
     if args.stage == "serviceops-ro-field-regression" and status != "PASS" and path.exists():
         # Emit only allowlisted test names and source line numbers, never private tracebacks.
         source = path.read_text(encoding="utf-8", errors="replace")
@@ -392,6 +413,10 @@ def main() -> int:
             classes = re.findall(r"^SO_RO_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|AttributeError|CoreError|HTTPException|ConnectError|ReadTimeout|OperationFailure|ProvisioningError)$", source, re.MULTILINE)
             print("SO_RO_PUBLIC_TEST_LINE=" + (lines[-1] if lines else "UNKNOWN"))
             print("SO_RO_ERROR_CLASS=" + (classes[-1] if classes else "UNKNOWN"))
+            modes = re.findall(r"^SO_MCP_ROUTE_MODE=(a|b):(allow|deny|quota|ro-disabled|management-disabled|management-write)$", source, re.MULTILINE)
+            js_lines = re.findall(r"e2e-serviceops-customer\.mjs:([1-9][0-9]{0,3}):[0-9]+\)", source)
+            print("SO_MCP_LAST_ROUTE_MODE=" + (":".join(modes[-1]) if modes else "UNKNOWN"))
+            print("SO_MCP_PUBLIC_JS_LINE=" + (js_lines[-1] if js_lines else "UNKNOWN"))
         elif args.stage == "serviceops-ro-startup":
             if source.count("SO_RO_STARTUP=PASS") != 1:
                 status = "FAIL"
