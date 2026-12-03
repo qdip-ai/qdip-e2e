@@ -203,7 +203,8 @@ try {
     const rule=ok(await write(iw,'approve-substitute',substitute)).result;
     assert.deepEqual(ok(await write(iw,'approve-substitute',substitute)).result,rule);
     assert.equal(ok(await read(inv,'substitutes',{sku:primary.sku})).result[0].alternate_sku,alt.sku);
-    const day=new Date(Date.now()-86400000*2).toISOString().slice(0,10);
+    // An unknown intervening day correctly truncates observed history; import yesterday.
+    const day=new Date(Date.now()-86400000).toISOString().slice(0,10);
     const imported=ok(await write(iw,'usage-history',{action:'import_history',sku:primary.sku,expected_revision:rule.revision,history:[{day,units:2}]})).result;
     assert.equal(imported.inserted,1);
     assert(ok(await read(inv,'history',{sku:primary.sku})).result.history.some(x=>x.day===day&&x.units===2));
