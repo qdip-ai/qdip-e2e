@@ -348,7 +348,8 @@ def main() -> int:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
             if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
-                markers = ("SO_MCP_LIFECYCLE_PROTOCOL=PASS", "SO_MCP_LIFECYCLE_PERSISTED=PASS")
+                markers = ("SO_MCP_LIFECYCLE_PROTOCOL=PASS", "SO_MCP_LIFECYCLE_PERSISTED=PASS",
+                           "SO_MCP_CATALOG_PROTOCOL=PASS", "SO_MCP_CATALOG_PERSISTED=PASS")
                 if any(source.count(marker) != 1 for marker in markers):
                     status = "FAIL"
                 else:
@@ -375,6 +376,7 @@ def main() -> int:
         cases = re.findall(r"^(?:FAIL|ERROR): (test_[a-z0-9_]+) \((?:tests\.)?test_mcp_customer\.McpCustomerTests\.", source, re.MULTILINE)
         known = {"test_management_order_patch_requires_explicit_owner_consent_and_revision",
                  "test_management_order_lifecycle_uses_canonical_commands",
+                 "test_management_catalog_commands_are_atomic_and_tenant_scoped",
                  "test_route_preview_requires_live_customer_authorization_and_both_quotas",
                  "test_route_quota_reservation_is_atomic_across_connections",
                  "test_workload_and_assignment_preview_are_read_only_and_tenant_scoped",

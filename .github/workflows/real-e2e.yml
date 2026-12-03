@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'd02a423930394ae69703da88c240ef8f7a81ddfc' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'd5acc62a6005e7756891a61f14ad75cd2ac3e6c8' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -327,7 +327,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'bed288b6a365fce776820fc50cde188e40abde08' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '7409e6dabf593afc5f69bf02e641992913444b03' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
@@ -469,7 +469,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'd02a423930394ae69703da88c240ef8f7a81ddfc' || env.SO_MCP_ROUTE_E2E == '1' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (env.RO_POLAND_CONSOLIDATED == '1' && '8b83e4d4d5bde763c90cbbd57b6a199ea3416268' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2') }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'd5acc62a6005e7756891a61f14ad75cd2ac3e6c8' || env.SO_MCP_ROUTE_E2E == '1' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (env.RO_POLAND_CONSOLIDATED == '1' && '8b83e4d4d5bde763c90cbbd57b6a199ea3416268' || '2f5a0f8dbf49ed8c5aa71ea291627b9110db6ed2') }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -486,7 +486,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && 'bed288b6a365fce776820fc50cde188e40abde08' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '7409e6dabf593afc5f69bf02e641992913444b03' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false

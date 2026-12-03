@@ -447,6 +447,16 @@ def scenario(core_path, so_path, mcp_path):
                     created = [order for order in persisted.json() if order["subject"] == "MCP lifecycle fixture"]
                     assert len(created) == 1 and created[0]["state"] == "cancelled"
                     assert len(created[0]["assignments"]) == 1 and created[0]["assignments"][0]["status"] == "ended"
+                    clients = http.get(SO_URL + "/api/v1/customers", headers=headers("a"))
+                    assert clients.status_code == 200
+                    assert len([c for c in clients.json() if c["name"] == "MCP catalog renamed" and c["phone"] == "123"]) == 1
+                    workers = http.get(SO_URL + "/api/v1/members", headers=headers("a"))
+                    assert workers.status_code == 200
+                    assert len([w for w in workers.json() if w["display_name"] == "MCP worker renamed" and w["role"] == "worker" and w["skills"] == ["field"]]) == 1
+                    columns = http.get(SO_URL + "/api/v1/board/columns", headers=headers("a"))
+                    assert columns.status_code == 200
+                    assert not any(c["name"] == "MCP column renamed" for c in columns.json())
+                    print("SO_MCP_CATALOG_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

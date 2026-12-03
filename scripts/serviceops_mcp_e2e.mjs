@@ -177,7 +177,9 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
 try {
   if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
     const tools = (await client.listTools()).tools.map(t=>t.name);
-    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command'].every(t=>tools.includes(t)));
+    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command','serviceops_catalog_details','serviceops_catalog_command'].every(t=>tools.includes(t)));
+    const catalogDetails = (organization_id,resource,entity_id) => client.callTool({name:'serviceops_catalog_details',arguments:{organization_id,resource,entity_id}});
+    const catalogWrite = (key,command,organization_id=org) => client.callTool({name:'serviceops_catalog_command',arguments:{organization_id,key,command}});
     const catalog = (organization_id,resource) => client.callTool({name:'serviceops_catalog',arguments:{organization_id,resource}});
     const create = args => client.callTool({name:'serviceops_create_order',arguments:args});
     const command = (order,action,extra={}) => client.callTool({name:'serviceops_order_command',arguments:{
@@ -185,8 +187,29 @@ try {
     const ok = result => { assert.notEqual(result.isError,true); return result.structuredContent; };
     if (audience === 'lifecycle-deny') {
       assert.equal((await catalog(org,'customers')).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await catalogWrite('denied',{action:'create_customer',name:'Denied'})).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
       assert.equal((await create({organization_id:org,key:'denied',subject:'denied',customer_id:'client-a',workflow_version_id:'denied'})).isError,true);
     } else {
+      const newCustomer={action:'create_customer',name:'MCP catalog fixture',email:'fixture@example.test'};
+      assert.equal((await catalogWrite('foreign-client',newCustomer,foreign)).isError,true);
+      const customer=ok(await catalogWrite('fixture-catalog-client',newCustomer));
+      assert.deepEqual(ok(await catalogWrite('fixture-catalog-client',newCustomer)),customer);
+      assert.deepEqual(ok(await catalogDetails(org,'customers',customer.entry.id)),customer);
+      assert.equal((await catalogDetails(foreign,'customers',customer.entry.id)).isError,true);
+      const update={action:'update_customer',entity_id:customer.entry.id,etag:customer.etag,name:'MCP catalog renamed',phone:'123',email:'fixture@example.test',address:''};
+      const changed=ok(await catalogWrite('fixture-catalog-update',update));
+      assert.equal(changed.entry.name,'MCP catalog renamed');
+      assert.equal((await catalogWrite('fixture-catalog-stale',update)).structuredContent.error.code,'REVISION_CONFLICT');
+      const worker=ok(await catalogWrite('fixture-catalog-worker',{action:'create_worker',display_name:'MCP worker fixture',skills:[],availability:{days:[1]}}));
+      assert.equal(worker.entry.role,'worker');
+      assert.deepEqual(ok(await catalogDetails(org,'workers',worker.entry.id)),worker);
+      const changedWorker=ok(await catalogWrite('fixture-catalog-worker-update',{action:'update_worker',entity_id:worker.entry.id,etag:worker.etag,
+        display_name:'MCP worker renamed',skills:['field'],availability:{days:[2]}}));
+      assert.deepEqual(changedWorker.entry.skills,['field']);
+      assert.equal((await catalogWrite('fixture-invalid-role',{action:'update_worker',entity_id:worker.entry.id,etag:changedWorker.etag,
+        display_name:'Bad',skills:[],availability:{days:[]},role:'owner'})).isError,true);
+      const column=ok(await catalogWrite('fixture-catalog-column',{action:'create_column',name:'MCP column fixture',position:1}));
+      const updatedColumn=ok(await catalogWrite('fixture-catalog-column-update',{action:'update_column',entity_id:column.entry.id,etag:column.etag,name:'MCP column renamed',position:2}));
       const customers=ok(await catalog(org,'customers'));
       const workflows=ok(await catalog(org,'workflows'));
       const workers=ok(await catalog(org,'workers'));
@@ -201,6 +224,13 @@ try {
       assert.deepEqual(ok(await create(input)).order,order);
       order=ok(await command(order,'confirm')).order;
       assert.equal(order.state,'open');
+      order=ok(await command(order,'move',{column_id:column.entry.id})).order;
+      assert.equal((await catalogWrite('fixture-column-not-empty',{action:'archive_column',entity_id:column.entry.id,etag:updatedColumn.etag})).structuredContent.error.code,'COLUMN_NOT_EMPTY');
+      order=ok(await command(order,'move',{column_id:null})).order;
+      const archived=ok(await catalogWrite('fixture-column-archive',{action:'archive_column',entity_id:column.entry.id,etag:updatedColumn.etag}));
+      assert.equal(archived.entry.archived,true);
+      assert.equal((await catalogDetails(org,'columns',column.entry.id)).isError,true);
+      console.log('SO_MCP_CATALOG_PROTOCOL=PASS');
       const task=order.tasks[0].id;
       assert.equal((await command(order,'assign',{task_id:task,worker_id:'worker-b'})).isError,true);
       order=ok(await command(order,'assign',{task_id:task,worker_id:'worker-a'})).order;
