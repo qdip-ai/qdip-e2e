@@ -419,7 +419,27 @@ def main() -> int:
                            if p.is_file() and re.search(r"\.(?:test|spec)\.[jt]sx?$", p.name))
             ordinals = {name: i + 1 for i, name in enumerate(files)}
             findings = set()
-            for match in re.finditer(r"^\s*FAIL\s+(src/[\w./-]+\.(?:test|spec)\.[jt]sx?)", source, re.MULTILINE):
+            report_path = Path(temp) / "so-web-vitest.json"
+            if report_path.is_file():
+                try:
+                    report = json.loads(report_path.read_text(encoding="utf-8"))
+                    for suite in report.get("testResults", []):
+                        if suite.get("status") != "failed":
+                            continue
+                        name = Path(suite["name"]).resolve().relative_to(Path(args.cwd).resolve()).as_posix()
+                        if name in ordinals:
+                            findings.add(ordinals[name])
+                    for key in ("numFailedTestSuites", "numFailedTests", "numTotalTests"):
+                        count = report.get(key)
+                        if type(count) is int and 0 <= count <= 100000:
+                            print("SO_WEB_" + key.upper() + "=" + str(count))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    print("SO_WEB_REPORT=INVALID")
+            else:
+                print("SO_WEB_REPORT=MISSING")
+            # Vitest pretty output may contain ANSI sequences and absolute paths.
+            source = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", source)
+            for match in re.finditer(r"^\s*FAIL\s+(?:[^\n]*?/)?(src/[\w./-]+\.(?:test|spec)\.[jt]sx?)", source, re.MULTILINE):
                 if match[1] in ordinals:
                     findings.add(ordinals[match[1]])
             print("SO_WEB_TEST_FILE_INDEX_SIZE=" + str(len(files)))
