@@ -355,11 +355,11 @@ def scenario(core_path, so_path, mcp_path):
                                         json={"enabled": enabled})
                     assert response.status_code == 200 and response.json() == {"enabled": enabled}
 
-                def pay():
+                def pay(plan="start"):
                     print("SO_MCP_PHASE=PAID_PLAN", flush=True)
                     response = http.post(SO_URL+"/api/v1/admin/organizations/tenant-a/plan",
                         headers={"Authorization": "Bearer "+token("9999", admin=True)},
-                        json={"action": "paid", "plan": "start", "agreement_reference": "synthetic",
+                        json={"action": "paid", "plan": plan, "agreement_reference": "synthetic",
                               "paid_ends_on": (datetime.now(plans.TZ).date()+timedelta(days=30)).isoformat()})
                     assert response.status_code == 200 and response.json()["state"] == "paid"
 
@@ -465,6 +465,15 @@ def scenario(core_path, so_path, mcp_path):
                     assert [w["version"] for w in versions] == [1, 2]
                     assert [w["definition"]["name"] for w in versions] == ["MCP workflow fixture", "MCP workflow fixture v2"]
                     print("SO_MCP_WORKFLOW_PERSISTED=PASS", flush=True)
+                    check("a", False, audience="revenue-plan-denied")
+                    pay("business")
+                    check("a", True, audience="revenue")
+                    estimates = http.get(SO_URL + "/api/v1/orders/order-a-0/estimates", headers=headers("a"))
+                    assert estimates.status_code == 200
+                    revisions = estimates.json()
+                    assert [e["status"] for e in revisions] == ["superseded", "withdrawn"]
+                    assert all(e["total_minor"] == 18452 and e["currency"] == "PLN" for e in revisions)
+                    print("SO_MCP_REVENUE_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

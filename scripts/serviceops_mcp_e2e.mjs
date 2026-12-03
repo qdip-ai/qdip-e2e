@@ -175,7 +175,40 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
-  if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
+  if (audience === 'revenue' || audience === 'revenue-plan-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_revenue','serviceops_revenue_command'].every(t=>tools.includes(t)));
+    const order_id='order-a-0';
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_revenue',arguments:{organization_id,resource,...extra}});
+    const write=(key,command,organization_id=org)=>client.callTool({name:'serviceops_revenue_command',arguments:{organization_id,key,command}});
+    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const issue={action:'issue_estimate',order_id,expected_revision:0,currency:'PLN',tax_basis:'net',
+      lines:[{description:'Fixture service',quantity:'1.5',unit_price_minor:10001,tax_rate_bp:2300}]};
+    if(audience==='revenue-plan-denied') {
+      assert.equal((await read('estimates',{order_id})).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await write('fixture-denied-estimate',issue)).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+    } else {
+      assert.deepEqual(ok(await read('estimates',{order_id})).items,[]);
+      assert.equal((await write('foreign-estimate',issue,foreign)).isError,true);
+      assert.equal((await read('estimates',{order_id:'order-b-0'})).isError,true);
+      const first=ok(await write('fixture-estimate-1',issue)).estimate;
+      assert.equal(first.total_minor,18452);
+      assert.deepEqual(ok(await write('fixture-estimate-1',issue)).estimate,first);
+      assert.equal((await write('fixture-stale-estimate',issue)).structuredContent.error.code,'REVISION_CONFLICT');
+      const second=ok(await write('fixture-estimate-2',{...issue,expected_revision:1})).estimate;
+      assert.equal(second.revision,2);
+      assert.deepEqual(ok(await read('estimates',{order_id})).items.map(e=>e.status),['superseded','issued']);
+      const withdraw={action:'withdraw_estimate',order_id,estimate_id:second.id};
+      const final=ok(await write('fixture-estimate-withdraw',withdraw)).estimate;
+      assert.equal(final.status,'withdrawn');
+      assert.deepEqual(ok(await write('fixture-estimate-withdraw',withdraw)).estimate,final);
+      assert.equal(ok(await read('summary')).summary.open_estimates,0);
+      assert(ok(await read('audit',{order_id})).items.some(e=>e.type==='estimate_withdrawn'));
+      assert.deepEqual(ok(await read('additional_work',{order_id})).items,[]);
+      assert.equal((await write('invalid-customer-approval',{action:'approve_estimate',order_id,estimate_id:second.id})).isError,true);
+      console.log('SO_MCP_REVENUE_PROTOCOL=PASS');
+    }
+  } else if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
     const tools = (await client.listTools()).tools.map(t=>t.name);
     assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command','serviceops_catalog_details','serviceops_catalog_command','serviceops_workflow_details','serviceops_workflow_command'].every(t=>tools.includes(t)));
     const workflowRead=(organization_id,kind,entity_id)=>client.callTool({name:'serviceops_workflow_details',arguments:{organization_id,kind,entity_id}});
