@@ -182,6 +182,8 @@ def scenario(core_path, so_path, mcp_path):
             # The synthetic matrix compresses multiple companies/providers into seconds.
             # Keep the limiter active but budget the fixture's aggregate write burst.
             DIP_RATE_LIMIT_WRITE="300", DIP_RATE_LIMIT_READ="300",
+            # This runner also shares one pre-auth socket-peer bucket across all synthetic identities.
+            REMOTE_PREAUTH_REQUESTS_PER_MINUTE="300",
             MONGODB_URL=MONGO, API_KEY=secrets.token_hex(32), ZITADEL_ISSUER=ISSUER,
             ZITADEL_PROJECT_ID=MCP_PROJECT, ZITADEL_INTROSPECTION_CLIENT_ID="fixture",
             ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture",
