@@ -200,8 +200,11 @@ try {
     future.setUTCHours(8,0,0,0);
     const stamp=minutes=>new Date(future.getTime()+minutes*60000).toISOString();
     const create=async(subject,key,start,end)=>{
-      const r=await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key,customer_id:'client-a',workflow_version_id:version,subject,scheduled_at:stamp(start),due_at:stamp(end)}});
-      assert.notEqual(r.isError,true);return r.structuredContent.order;
+      const r=await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key,customer_id:'client-a',workflow_version_id:version,subject}});
+      assert.notEqual(r.isError,true);
+      const created=r.structuredContent.order;
+      const updated=await client.callTool({name:'serviceops_update_order',arguments:{organization_id:org,order_id:created.id,key:key+'-dates',revision:created.revision,scheduled_at:stamp(start),due_at:stamp(end)}});
+      assert.notEqual(updated.isError,true);return updated.structuredContent.order;
     };
     const slot=async(order,key,start,end,cost,resource)=>{
       const r=await client.callTool({name:'serviceops_profit_command',arguments:{organization_id:org,key,command:{action:'add_option',order_id:order.id,starts_at:stamp(start),ends_at:stamp(end),resources:[resource],cost_minor:cost}}});
