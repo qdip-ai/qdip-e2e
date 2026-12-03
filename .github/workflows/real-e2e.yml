@@ -327,7 +327,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '81c5d9c2abe0afc85327e3bf9d1756f41a8aa84c' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '2d290fce30771b1017f6956414ba9740bee5cfe7' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
@@ -486,7 +486,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '81c5d9c2abe0afc85327e3bf9d1756f41a8aa84c' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' }}
+          ref: ${{ github.head_ref == 'test/185-serviceops-mcp-management' && '2d290fce30771b1017f6956414ba9740bee5cfe7' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
