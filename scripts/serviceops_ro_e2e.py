@@ -37,6 +37,7 @@ COORD = "route-optimizer.customer-coordinate-vrp.v1"
 ADDRESS = "route-optimizer.customer-address-vrp.v1"
 EDGE = "https://127.0.0.1:18443"
 MCP_ROUTE_E2E = os.environ.get("SO_MCP_ROUTE_E2E") == "1"
+MCP_MANAGEMENT_E2E = os.environ.get("SO_MCP_MANAGEMENT_E2E") == "1"
 SO = ("https" if MCP_ROUTE_E2E else "http") + "://127.0.0.1:18444"
 MCP_PROJECT, MCP_AGENT = "100", "123456"
 MCP_SUBJECTS = {"a": "9001", "b": "9002"}
@@ -615,6 +616,7 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                     "X-Organization-ID": org or f"tenant-{name}"}
 
         def check_mcp(name, mode):
+            print("SO_MCP_ROUTE_MODE=" + name + ":" + mode, flush=True)
             env = dict(os.environ, NODE_EXTRA_CA_CERTS=str(cert), MCP_RESOURCE_URL=MCP_RESOURCE,
                        ZITADEL_ISSUER=ISSUER, MCP_OAUTH_PROFILE="zitadel_project_roles",
                        MCP_ZITADEL_PROJECT_ID=MCP_PROJECT, MCP_ZITADEL_ORGANIZATION_ID="101",
@@ -717,6 +719,26 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                     response = so.put(SO + "/api/v1/mcp/customer-connection", headers=headers(name), json={"enabled": True})
                     assert response.status_code == 200
                     check_mcp(name, "allow")
+                if MCP_MANAGEMENT_E2E:
+                    check_mcp("a", "management-disabled")
+                    setting = SO + "/api/v1/mcp/customer-management"
+                    assert so.put(setting, headers=headers("a", operator=True), json={"enabled": True}).status_code == 403
+                    assert so.put(setting, headers=headers("a"), json={"enabled": True}).status_code == 200
+                    order_url = SO + "/api/v1/orders/order-a"
+                    before = so.get(order_url, headers=headers("a")).json()
+                    context = {k: v for k, v in before["context"].items() if k not in ("latitude", "longitude")}
+                    cleared = so.put(order_url, headers=headers("a"), json={"revision": before["revision"],
+                        "subject": before["subject"], "context": context, "scheduled_at": before["scheduled_at"],
+                        "due_at": before["due_at"], "key": "clear-fixture-coordinates"})
+                    assert cleared.status_code == 200
+                    check_mcp("a", "management-write")
+                    after = so.get(order_url, headers=headers("a")).json()
+                    assert after["context"] == before["context"]
+                    assert after["revision"] == before["revision"] + 2
+                    assert so.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
+                    check_mcp("a", "management-disabled")
+                    assert so.put(setting, headers=headers("a"), json={"enabled": True}).status_code == 200
+                    print("SO_MCP_MANAGEMENT_RO_POLAND=PASS", flush=True)
                 # These are disposable fixture rows, not production quota mutations.
                 from serviceops_api import plans
                 for kind in ("ro.route", "mcp.call"):
@@ -732,6 +754,9 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 assert so.put(SO + "/api/v1/mcp/customer-connection", headers=headers("a"), json={"enabled": False}).status_code == 200
                 check_mcp("a", "deny")
                 assert so.put(SO + "/api/v1/mcp/customer-connection", headers=headers("a"), json={"enabled": True}).status_code == 200
+                if MCP_MANAGEMENT_E2E:
+                    check_mcp("a", "management-disabled")
+                    assert so.put(SO + "/api/v1/mcp/customer-management", headers=headers("a"), json={"enabled": True}).status_code == 200
                 grant = {"organization_id": ORG_A, "agent_client_id": MCP_AGENT}
                 assert db.sdk_application_delegations.update_one(grant, {"$set": {"status": "revoked"}}).matched_count == 1
                 check_mcp("a", "deny")
@@ -873,6 +898,8 @@ def scenario(ro: Path, temp: Path, backend: Path, *, bootstrap_only=False) -> No
                 check_mcp("a", "ro-disabled")
             assert db.org_api_keys.count_documents({"serviceops_company_id": "tenant-a"}) == 1
             print("SO_RO_MANAGED_REVOKE_ROTATE=PASS", flush=True)
+            if MCP_MANAGEMENT_E2E:
+                check_mcp("a", "module-management")
             print("SO_RO_PHASE=OUTAGE", flush=True)
             docker("stop", CONTAINERS[2])
             proposal = so.post(SO + "/api/v1/modules/ro/route-proposal", headers=headers("b"),

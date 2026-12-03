@@ -27,7 +27,7 @@ if (name === 'metadata') {
 if (name === 'route') {
   const tenant = flag, mode = count;
   assert(['a','b'].includes(tenant));
-  assert(['allow','deny','quota','ro-disabled'].includes(mode));
+  assert(['allow','deny','quota','ro-disabled','management-disabled','management-write','module-management'].includes(mode));
   const org = 'tenant-'+tenant, foreign = 'tenant-'+(tenant === 'a' ? 'b' : 'a');
   const config = loadConfig(process.env);
   const token = 'fixture-customer-'+tenant+'-token';
@@ -54,12 +54,66 @@ if (name === 'route') {
     const preview = (organization_id,order_id) => client.callTool({name:'serviceops_route_preview',
       arguments:{organization_id,order_ids:[order_id],driver_count:1}});
     const ownId = 'order-'+tenant;
-    if (mode === 'deny') {
+    const management = process.env.SO_MCP_MANAGEMENT_E2E === '1';
+    const details = (organization_id,order_id) => client.callTool({name:'serviceops_order_details',arguments:{organization_id,order_id}});
+    const update = (organization_id,order_id,patch) => client.callTool({name:'serviceops_update_order',arguments:{organization_id,order_id,...patch}});
+    if (management) assert(tools.includes('serviceops_order_details') && tools.includes('serviceops_update_order'));
+    if (mode === 'module-management') {
+      const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+      const read=()=>client.callTool({name:'serviceops_operations',arguments:{organization_id:org,resource:'modules'}});
+      const ok=r=>{assert.notEqual(r.isError,true);return r.structuredContent.result;};
+      const connect={action:'ro_connect',locality:'Gdańsk',depot_address:'Testowa 1'};
+      assert.equal((await compute(connect,foreign)).isError,true);
+      assert.equal((await compute({...connect,credential:'not-allowed'})).isError,true);
+      assert.deepEqual(ok(await compute(connect)),{module:'ro',connected:true});
+      assert.equal(ok(await compute({action:'module_test',module:'ro'})).ok,true);
+      assert.equal(ok(await read()).find(x=>x.id==='ro').state,'connected');
+      assert.deepEqual(ok(await compute({action:'module_disconnect',module:'ro'})),{module:'ro',connected:false});
+      assert.notEqual(ok(await read()).find(x=>x.id==='ro').state,'connected');
+      assert.equal((await preview(org,ownId)).isError,true);
+      console.log('SO_MCP_MODULE_MANAGEMENT=PASS');
+    } else if (mode === 'management-disabled') {
+      const denied = await details(org,ownId);
+      assert.equal(denied.isError,true);
+      assert.equal(denied.structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await update(org,ownId,{revision:1,key:'denied',subject:'not allowed'})).isError,true);
+      console.log('SO_MCP_MANAGEMENT_DISABLED=PASS');
+    } else if (mode === 'deny') {
       assert.equal((await orders(org)).isError,true);
       assert.equal((await preview(org,ownId)).isError,true);
+      if (management) assert.equal((await update(org,ownId,{revision:1,key:'denied',subject:'not allowed'})).isError,true);
     } else if (mode === 'quota') {
       assert.equal((await preview(org,ownId)).isError,true);
     } else {
+      if (mode === 'management-write') {
+        const before = await details(org,ownId);
+        assert.notEqual(before.isError,true);
+        const order = before.structuredContent.order;
+        assert.equal(order.organization_id,org);
+        assert.equal(order.context.latitude,undefined);
+        const missing = await preview(org,ownId);
+        assert.equal(missing.isError,true);
+        assert.equal(missing.structuredContent.error.code,'NO_COORDINATES');
+        const coordinates = tenant === 'a' ? {latitude:52.2301,longitude:21.0124} : {latitude:50.0657,longitude:19.9460};
+        const patch = {revision:order.revision,key:'mcp-coordinate-restore',...coordinates};
+        assert.equal((await details(foreign,ownId)).isError,true);
+        assert.equal((await update(foreign,ownId,patch)).isError,true);
+        assert.equal((await update(org,'order-'+(tenant==='a'?'b':'a'),patch)).isError,true);
+        assert.equal((await update(org,ownId,{...patch,latitude:91})).isError,true);
+        const changed = await update(org,ownId,patch);
+        assert.notEqual(changed.isError,true);
+        const value = changed.structuredContent.order;
+        assert.equal(value.revision,order.revision+1);
+        assert.deepEqual(value.context,{...order.context,...coordinates});
+        assert.equal(value.subject,order.subject);
+        assert.equal(value.scheduled_at,order.scheduled_at);
+        assert.deepEqual((await update(org,ownId,patch)).structuredContent.order,value);
+        const stale = await update(org,ownId,{...patch,key:'stale-revision'});
+        assert.equal(stale.isError,true);
+        assert.equal(stale.structuredContent.error.code,'REVISION_CONFLICT');
+        assert.deepEqual((await details(org,ownId)).structuredContent.order,value);
+        console.log('SO_MCP_MANAGEMENT_WRITE=PASS');
+      }
       const list = await orders(org);
       assert.notEqual(list.isError,true);
       assert.equal(list.structuredContent.organization_id,org);
@@ -135,6 +189,361 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
+  if (audience === 'smart-di') {
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_operations',arguments:{organization_id,resource,...extra}});
+    const write=(command,organization_id=org)=>client.callTool({name:'serviceops_operation_command',arguments:{organization_id,command}});
+    const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+    const ok=r=>{if(r.isError) console.log('SO_MCP_SMART_DI_ERROR='+String(r.structuredContent?.error?.code||'UNKNOWN'));assert.notEqual(r.isError,true);return r.structuredContent.result;};
+    const catalog=await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}});
+    const version=catalog.structuredContent.items.find(w=>w.workflow_id==='workflow-a').id;
+    const future=new Date(Date.now()+14*86400000);
+    future.setUTCHours(8,0,0,0);
+    const stamp=minutes=>new Date(future.getTime()+minutes*60000).toISOString();
+    const create=async(subject,key,start,end)=>{
+      const r=await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key,customer_id:'client-a',workflow_version_id:version,subject}});
+      assert.notEqual(r.isError,true);
+      const created=r.structuredContent.order;
+      const updated=await client.callTool({name:'serviceops_update_order',arguments:{organization_id:org,order_id:created.id,key:key+'-dates',revision:created.revision,scheduled_at:stamp(start),due_at:stamp(end)}});
+      assert.notEqual(updated.isError,true);return updated.structuredContent.order;
+    };
+    const slot=async(order,key,start,end,cost,resource)=>{
+      const r=await client.callTool({name:'serviceops_profit_command',arguments:{organization_id:org,key,command:{action:'add_option',order_id:order.id,starts_at:stamp(start),ends_at:stamp(end),resources:[resource],cost_minor:cost}}});
+      assert.notEqual(r.isError,true);return r.structuredContent.result;
+    };
+    let recovery=await create('MCP recovery fixture','smart-recovery-order',0,180);
+    const task_id=recovery.tasks[0].id;
+    recovery=ok(await write({action:'planned_minutes',order_id:recovery.id,task_id,body:{key:'smart-recovery-duration',revision:recovery.revision,planned_minutes:60}}));
+    await slot(recovery,'smart-recovery-slot',0,180,0,'smart-recovery-bay');
+    const confirmed=await client.callTool({name:'serviceops_order_command',arguments:{organization_id:org,order_id:recovery.id,key:'smart-recovery-confirm',revision:recovery.revision,command:{action:'confirm'}}});
+    assert.notEqual(confirmed.isError,true);
+    recovery=confirmed.structuredContent.order;
+    const request={action:'recovery_preview',body:{availability_confirmed:true,tasks:[{order_id:recovery.id,task_id,candidates:[{worker_id:'worker-a',starts_at:stamp(0)}]}]}};
+    assert.equal((await compute(request,foreign)).isError,true);
+    const proposal=ok(await compute(request));
+    assert.equal(proposal.status,'pending');
+    assert.equal(proposal.placements.length,1);
+    assert.equal(ok(await read('recovery_proposal',{entity_id:proposal.id})).status,'pending');
+    const apply={action:'recovery_apply',proposal_id:proposal.id,body:{key:'smart-recovery-apply'}};
+    assert.equal((await write(apply,foreign)).isError,true);
+    const applied=ok(await write(apply));
+    assert.equal(applied.status,'applied');
+    assert.deepEqual(ok(await write(apply)),applied);
+    assert.equal((await write({...apply,body:{key:'smart-recovery-again'}})).isError,true);
+    console.log('SO_MCP_SMART_RECOVERY=PASS');
+    const target=await create('MCP pricing upsell fixture','smart-pricing-order',240,480);
+    await slot(target,'smart-pricing-slot',240,300,1000,'smart-pricing-bay');
+    const pricing={action:'price_floor',order_id:target.id,body:{tax_rate_bp:2300,target_contribution_minor:5000,candidates_net_minor:[500,6000]}};
+    assert.equal((await compute(pricing,foreign)).isError,true);
+    const advice=ok(await compute(pricing));
+    assert.equal(advice.status,'ok');
+    assert.equal(advice.floor_net_minor,1000);
+    assert.equal(advice.direct_cost_minor,1000);
+    assert.equal(advice.opportunity_cost_minor,0);
+    assert.equal(advice.floor_gross_minor,1230);
+    assert.equal(advice.target_price_net_minor,6000);
+    assert(ok(await read('price_advice',{entity_id:target.id})).some(a=>a.id===advice.advice_id||a.advice_id===advice.advice_id));
+    console.log('SO_MCP_SMART_PRICING=PASS');
+    const extra=ok(await write({action:'upsell_service',key:'smart-upsell-service',body:{name:'MCP premium fixture',price_net_minor:20000,cost_minor:1000,duration_minutes:30}}));
+    const base=await client.callTool({name:'serviceops_revenue_command',arguments:{organization_id:org,key:'smart-upsell-base',command:{action:'issue_estimate',order_id:target.id,expected_revision:0,currency:'PLN',tax_basis:'net',lines:[{description:'Base service',quantity:1,unit_price_minor:10000}]}}});
+    assert.notEqual(base.isError,true);
+    const offer=ok(await compute({action:'upsell_offer',order_id:target.id,body:{window_minutes:30}}));
+    assert.equal(offer.status,'ok');
+    assert.equal(offer.portfolio_status,'EXACT');
+    assert.equal(offer.portfolio_delta_minor,19000);
+    assert.deepEqual(offer.offer.map(x=>x.service_id),[extra.id]);
+    const issue={action:'upsell_estimate',order_id:target.id,body:{key:'smart-upsell-issue',service_ids:[extra.id],expected_revision:1,portfolio_revision:offer.portfolio_revision}};
+    assert.equal((await compute(issue,foreign)).isError,true);
+    assert.equal((await compute({...issue,body:{...issue.body,key:'smart-upsell-stale',portfolio_revision:'0'.repeat(64)}})).isError,true);
+    const issued=ok(await compute(issue));
+    assert.equal(issued.estimate.revision,2);
+    assert.equal(issued.estimate.net_minor,30000);
+    assert.equal(issued.estimate.status,'issued');
+    assert.equal(issued.portfolio_delta_minor,19000);
+    assert.deepEqual(ok(await compute(issue)),issued);
+    console.log('SO_MCP_SMART_UPSELL=PASS');
+  } else if (audience === 'operations' || audience === 'operations-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_operations','serviceops_operation_command','serviceops_compute'].every(t=>tools.includes(t)));
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_operations',arguments:{organization_id,resource,...extra}});
+    const write=(command,organization_id=org)=>client.callTool({name:'serviceops_operation_command',arguments:{organization_id,command}});
+    const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+    const ok=r=>{if(r.isError) console.log('SO_MCP_OPERATION_ERROR='+String(r.structuredContent?.error?.code||'UNKNOWN'));assert.notEqual(r.isError,true);return r.structuredContent.result;};
+    if (audience==='operations-denied') {
+      assert.equal((await read('company_profile')).isError,true);
+      assert.equal((await compute({action:'assignment_create'})).isError,true);
+    } else {
+      const profile=ok(await read('company_profile'));
+      const profileCommand={action:'save_profile',key:'fixture-ops-profile',etag:profile.etag,body:{name:'MCP operations fixture',address:'Krakow'}};
+      assert.equal((await write(profileCommand,foreign)).isError,true);
+      const saved=ok(await write(profileCommand));
+      assert.equal(saved.name,'MCP operations fixture');
+      assert.deepEqual(ok(await write(profileCommand)),saved);
+      assert.equal((await write({...profileCommand,key:'fixture-ops-stale'})).isError,true);
+      assert.equal(ok(await read('company_profile')).name,saved.name);
+      const workflows=(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).structuredContent.items;
+      const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+      assert(workflow);
+      const template=ok(await write({action:'repeat_template',body:{key:'fixture-repeat-template',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP recurring fixture'}}));
+      const templateId=template.id;
+      assert(templateId);
+      const schedule=ok(await write({action:'repeat_schedule',template_id:templateId,body:{key:'fixture-repeat-schedule',expected_revision:0,mode:'calendar',unit:'days',interval:30,start_date:'2026-12-07',local_time:'09:00',timezone:'Europe/Warsaw'}}));
+      assert.equal(schedule.revision,1);
+      assert.equal(ok(await read('repeat_schedule',{entity_id:templateId})).revision,1);
+      assert.equal((await read('repeat_schedule',{entity_id:templateId},foreign)).isError,true);
+      const draft=(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'fixture-ops-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP planned time fixture'}})).structuredContent.order;
+      const updated=ok(await write({action:'planned_minutes',order_id:draft.id,task_id:draft.tasks[0].id,body:{key:'fixture-planned',revision:draft.revision,planned_minutes:45}}));
+      assert.equal(updated.revision,draft.revision+1);
+      const upsellCommand={action:'upsell_service',key:'fixture-upsell',body:{name:'MCP upsell fixture',price_net_minor:10000,cost_minor:4000,duration_minutes:30}};
+      const upsell=ok(await write(upsellCommand));
+      assert(upsell.id);
+      assert.deepEqual(ok(await write(upsellCommand)),upsell);
+      assert(ok(await read('upsell_services')).some(row=>row.id===upsell.id));
+      for(const resource of ['plan','modules','operations_radar','operations_stats','bottlenecks','weekly_report','repeat_templates','repeat_calendar','repeat_reminders','repeat_opportunities','repeat_decisions','repeat_outcomes','mix_evidence','mix_decisions','upsell_outcomes','intake_settings','intake_requests','rr_requirements']) ok(await read(resource));
+      for(const resource of ['order_history','order_evidence','work_time','labor_cost','mix_cost','upsell_candidates']) ok(await read(resource,{entity_id:draft.id}));
+      assert.equal((await compute({action:'assignment_create'},foreign)).isError,true);
+      const proposal=ok(await compute({action:'assignment_create'}));
+      assert(['pending','nothing_to_assign','ok'].includes(proposal.status)||proposal.proposal_id||proposal.id);
+      console.log('SO_MCP_OPERATIONS_PROTOCOL=PASS');
+    }
+  } else if (audience === 'inventory-assets') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_inventory','serviceops_inventory_command','serviceops_assets','serviceops_asset_command'].every(t=>tools.includes(t)));
+    const read=(name,resource,extra={},organization_id=org)=>client.callTool({name,arguments:{organization_id,resource,...extra}});
+    const write=(name,key,command,organization_id=org)=>client.callTool({name,arguments:{organization_id,key,command}});
+    const inv='serviceops_inventory', assetTool='serviceops_assets', iw='serviceops_inventory_command', aw='serviceops_asset_command';
+    const ok=result=>{
+      if(result.isError) {
+        const code=result.structuredContent?.error?.code;
+        const allowed=['FORBIDDEN','INVALID_REQUEST','INCOMPATIBLE_VERSION','INDETERMINATE','INTERNAL_ERROR',
+          'MCP_RATE_LIMITED','PLAN_USAGE_LIMIT','PLAN_FEATURE_REQUIRED','MCP_MANAGEMENT_DISABLED','REVISION_CONFLICT',
+          'INVALID_MATERIAL','INVALID_HISTORY','INSUFFICIENT_STOCK','MATERIALS_ALLOCATED','NOT_FOUND','INVALID_TRANSITION'];
+        console.log('SO_MCP_INVENTORY_ERROR='+(allowed.includes(code)?code:'UNKNOWN'));
+        const line=new Error().stack?.match(/e2e-serviceops-customer\.mjs:(\d+):\d+\)\s*$/m);
+        if(line) console.log('SO_MCP_INVENTORY_JS_LINE='+line[1]);
+      }
+      assert.notEqual(result.isError,true);return result.structuredContent;
+    };
+    const item={action:'put_stock',sku:'MCP-PRIMARY',name:'Primary',unit:'pcs',on_hand:10,lead_time_days:2,expected_revision:0};
+    assert.equal((await write(iw,'foreign-stock',item,foreign)).isError,true);
+    const primary=ok(await write(iw,'primary-stock',item)).result;
+    assert.deepEqual(ok(await write(iw,'primary-stock',item)).result,primary);
+    const alt=ok(await write(iw,'alt-stock',{...item,sku:'MCP-ALT',name:'Alternate'})).result;
+    const substitute={action:'put_substitute',sku:primary.sku,alternate_sku:alt.sku,primary_units:1,alternate_units:1,
+      priority:1,cost_cents_per_lot:0,compatibility:'Explicit fixture compatibility',expected_revision:primary.revision};
+    const rule=ok(await write(iw,'approve-substitute',substitute)).result;
+    assert.deepEqual(ok(await write(iw,'approve-substitute',substitute)).result,rule);
+    assert.equal(ok(await read(inv,'substitutes',{sku:primary.sku})).result[0].alternate_sku,alt.sku);
+    // An unknown intervening day correctly truncates observed history; import yesterday.
+    const day=new Date(Date.now()-86400000).toISOString().slice(0,10);
+    const imported=ok(await write(iw,'usage-history',{action:'import_history',sku:primary.sku,expected_revision:rule.revision,history:[{day,units:2}]})).result;
+    assert.equal(imported.inserted,1);
+    assert(ok(await read(inv,'history',{sku:primary.sku})).result.history.some(x=>x.day===day&&x.units===2));
+    const workflows=ok(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).items;
+    const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+    let order=ok(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'inventory-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP inventory asset fixture'}})).order;
+    const task_id=order.tasks[0].id;
+    const materials=(action,extra={})=>({action,order_id:order.id,task_id,revision:order.revision,...extra});
+    order=ok(await write(iw,'require-material',materials('set_requirements',{requirements:{[primary.sku]:3}}))).result;
+    order=ok(await write(iw,'substitute-material',materials('apply_substitutions',{selections:{[primary.sku]:alt.sku},expected_stock_revisions:{[primary.sku]:imported.revision}}))).result;
+    order=ok(await write(iw,'reserve-material',materials('reserve'))).result;
+    assert.equal(ok(await read(inv,'materials',{order_id:order.id})).result[0].reserved,3);
+    const stock=ok(await read(inv,'stock')).result.find(row=>row.sku===alt.sku);
+    assert.equal(stock.available,7);
+    assert.equal((await write(iw,'understock',{...item,sku:alt.sku,name:alt.name,expected_revision:stock.revision,on_hand:2})).structuredContent.error.code,'INSUFFICIENT_STOCK');
+    order=ok(await write(iw,'release-material',materials('release'))).result;
+    assert.equal(ok(await read(inv,'materials',{order_id:order.id})).result[0].reserved,0);
+    const assetInput={action:'create_asset',customer_id:'client-a',name:'MCP asset fixture',kind:'vehicle',identifiers:{vin:'MCPTEST'},metadata:{}};
+    const asset=ok(await write(aw,'asset-create',assetInput)).result;
+    assert.deepEqual(ok(await write(aw,'asset-create',assetInput)).result,asset);
+    assert.equal((await read(assetTool,'detail',{asset_id:asset.id},foreign)).isError,true);
+    const updated=ok(await write(aw,'asset-update',{action:'update_asset',asset_id:asset.id,expected_revision:1,name:'MCP asset renamed',kind:asset.kind,identifiers:asset.identifiers,metadata:{}})).result;
+    assert.equal(updated.revision,2);
+    assert.deepEqual(ok(await read(assetTool,'detail',{asset_id:asset.id})).result,updated);
+    order=ok(await write(aw,'asset-associate',{action:'set_order_asset',order_id:order.id,revision:order.revision,asset_id:asset.id})).result;
+    assert.equal(order.asset_id,asset.id);
+    assert.equal(ok(await read(assetTool,'history',{asset_id:asset.id})).result.items.length,0);
+    assert.equal((await write(aw,'premature-warranty',{action:'record_warranty',asset_id:asset.id,order_id:order.id,expected_revision:0,terms:'Fixture',starts_on:'2026-12-07',ends_on:'2027-12-07'})).isError,true);
+    console.log('SO_MCP_INVENTORY_ASSETS_PROTOCOL=PASS');
+  } else if (audience === 'profit' || audience === 'profit-plan-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_profit_options','serviceops_profit_preview','serviceops_profit_command'].every(t=>tools.includes(t)));
+    const options=(organization_id=org)=>client.callTool({name:'serviceops_profit_options',arguments:{organization_id}});
+    const preview=(organization_id=org)=>client.callTool({name:'serviceops_profit_preview',arguments:{organization_id}});
+    const write=(key,command,organization_id=org)=>client.callTool({name:'serviceops_profit_command',arguments:{organization_id,key,command}});
+    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const slot={action:'add_option',order_id:'order-a-0',starts_at:'2026-12-07T09:00:00+01:00',ends_at:'2026-12-07T10:00:00+01:00',resources:['worker-a'],cost_minor:0};
+    if(audience==='profit-plan-denied') {
+      assert.equal((await options()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await preview()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await write('profit-denied',slot)).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+    } else {
+      assert.deepEqual(ok(await options()).items,[]);
+      assert.equal(ok(await preview()).result.status,'nothing_to_optimize');
+      assert.equal((await write('foreign-slot',slot,foreign)).isError,true);
+      const fixed=ok(await write('fixed-slot',slot)).result;
+      assert.deepEqual(ok(await write('fixed-slot',slot)).result,fixed);
+      const workflows=ok(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).items;
+      const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+      assert(workflow);
+      const draft=ok(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'profit-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP profit fixture'}})).order;
+      assert.equal(draft.state,'draft');
+      ok(await client.callTool({name:'serviceops_revenue_command',arguments:{organization_id:org,key:'profit-estimate',command:{
+        action:'issue_estimate',order_id:draft.id,expected_revision:0,currency:'PLN',tax_basis:'net',lines:[{description:'Work',quantity:1,unit_price_minor:20000}]}}}));
+      const alternative={...slot,order_id:draft.id,starts_at:'2026-12-07T10:00:00+01:00',ends_at:'2026-12-07T11:00:00+01:00',cost_minor:1000};
+      const candidate=ok(await write('candidate-slot',alternative)).result;
+      const proposal=ok(await preview()).result;
+      assert.equal(proposal.status,'ok');
+      assert.equal(proposal.margin_minor,19000);
+      assert.equal(proposal.selected.length,2);
+      assert.equal((await preview(foreign)).isError,true);
+      const changed=ok(await write('delete-candidate',{action:'delete_option',option_id:candidate.id})).result;
+      assert.equal(changed.status,'deleted');
+      assert.deepEqual(ok(await write('delete-candidate',{action:'delete_option',option_id:candidate.id})).result,changed);
+      assert.equal((await write('stale-decision',{action:'apply_decision',decision_id:proposal.decision_id})).structuredContent.error.code,'PROPOSAL_CONFLICT');
+      ok(await write('candidate-new',alternative));
+      const fresh=ok(await preview()).result;
+      assert.equal(fresh.status,'ok');
+      const apply={action:'apply_decision',decision_id:fresh.decision_id};
+      const applied=ok(await write('apply-profit',apply)).result;
+      assert.deepEqual(applied.accepted_orders,[draft.id]);
+      assert.deepEqual(ok(await write('apply-profit',apply)).result,applied);
+      assert.equal((await write('apply-again',apply)).structuredContent.error.code,'PROPOSAL_ALREADY_APPLIED');
+      console.log('SO_MCP_PROFIT_PROTOCOL=PASS');
+    }
+  } else if (audience === 'revenue' || audience === 'revenue-plan-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_revenue','serviceops_revenue_command'].every(t=>tools.includes(t)));
+    const order_id='order-a-0';
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_revenue',arguments:{organization_id,resource,...extra}});
+    const write=(key,command,organization_id=org)=>client.callTool({name:'serviceops_revenue_command',arguments:{organization_id,key,command}});
+    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const issue={action:'issue_estimate',order_id,expected_revision:0,currency:'PLN',tax_basis:'net',
+      lines:[{description:'Fixture service',quantity:'1.5',unit_price_minor:10001,tax_rate_bp:2300}]};
+    if(audience==='revenue-plan-denied') {
+      assert.equal((await read('estimates',{order_id})).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await write('fixture-denied-estimate',issue)).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+    } else {
+      assert.deepEqual(ok(await read('estimates',{order_id})).items,[]);
+      assert.equal((await write('foreign-estimate',issue,foreign)).isError,true);
+      assert.equal((await read('estimates',{order_id:'order-b-0'})).isError,true);
+      const first=ok(await write('fixture-estimate-1',issue)).estimate;
+      assert.equal(first.total_minor,18452);
+      assert.deepEqual(ok(await write('fixture-estimate-1',issue)).estimate,first);
+      assert.equal((await write('fixture-stale-estimate',issue)).structuredContent.error.code,'REVISION_CONFLICT');
+      const second=ok(await write('fixture-estimate-2',{...issue,expected_revision:1})).estimate;
+      assert.equal(second.revision,2);
+      assert.deepEqual(ok(await read('estimates',{order_id})).items.map(e=>e.status),['superseded','issued']);
+      const withdraw={action:'withdraw_estimate',order_id,estimate_id:second.id};
+      const final=ok(await write('fixture-estimate-withdraw',withdraw)).estimate;
+      assert.equal(final.status,'withdrawn');
+      assert.deepEqual(ok(await write('fixture-estimate-withdraw',withdraw)).estimate,final);
+      assert.equal(ok(await read('summary')).summary.open_estimates,0);
+      assert(ok(await read('audit',{order_id})).items.some(e=>e.type==='estimate_withdrawn'));
+      assert.deepEqual(ok(await read('additional_work',{order_id})).items,[]);
+      assert.equal((await write('invalid-customer-approval',{action:'approve_estimate',order_id,estimate_id:second.id})).isError,true);
+      console.log('SO_MCP_REVENUE_PROTOCOL=PASS');
+    }
+  } else if (audience === 'lifecycle' || audience === 'lifecycle-deny') {
+    const tools = (await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_catalog','serviceops_create_order','serviceops_order_command','serviceops_catalog_details','serviceops_catalog_command','serviceops_workflow_details','serviceops_workflow_command'].every(t=>tools.includes(t)));
+    const workflowRead=(organization_id,kind,entity_id)=>client.callTool({name:'serviceops_workflow_details',arguments:{organization_id,kind,entity_id}});
+    const workflowWrite=(key,command,organization_id=org)=>client.callTool({name:'serviceops_workflow_command',arguments:{organization_id,key,command}});
+    const catalogDetails = (organization_id,resource,entity_id) => client.callTool({name:'serviceops_catalog_details',arguments:{organization_id,resource,entity_id}});
+    const catalogWrite = (key,command,organization_id=org) => client.callTool({name:'serviceops_catalog_command',arguments:{organization_id,key,command}});
+    const catalog = (organization_id,resource) => client.callTool({name:'serviceops_catalog',arguments:{organization_id,resource}});
+    const create = args => client.callTool({name:'serviceops_create_order',arguments:args});
+    const command = (order,action,extra={}) => client.callTool({name:'serviceops_order_command',arguments:{
+      organization_id:org,order_id:order.id,revision:order.revision,key:'fixture-'+action+'-'+order.revision,command:{action,...extra}}});
+    const ok = result => { assert.notEqual(result.isError,true); return result.structuredContent; };
+    if (audience === 'lifecycle-deny') {
+      assert.equal((await catalog(org,'customers')).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await catalogWrite('denied',{action:'create_customer',name:'Denied'})).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await workflowWrite('denied-workflow',{action:'create_draft',workflow_id:'denied'})).structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await create({organization_id:org,key:'denied',subject:'denied',customer_id:'client-a',workflow_version_id:'denied'})).isError,true);
+    } else {
+      const newCustomer={action:'create_customer',name:'MCP catalog fixture',email:'fixture@example.test'};
+      assert.equal((await catalogWrite('foreign-client',newCustomer,foreign)).isError,true);
+      const customer=ok(await catalogWrite('fixture-catalog-client',newCustomer));
+      assert.deepEqual(ok(await catalogWrite('fixture-catalog-client',newCustomer)),customer);
+      assert.deepEqual(ok(await catalogDetails(org,'customers',customer.entry.id)),customer);
+      assert.equal((await catalogDetails(foreign,'customers',customer.entry.id)).isError,true);
+      const update={action:'update_customer',entity_id:customer.entry.id,etag:customer.etag,name:'MCP catalog renamed',phone:'123',email:'fixture@example.test',address:''};
+      const changed=ok(await catalogWrite('fixture-catalog-update',update));
+      assert.equal(changed.entry.name,'MCP catalog renamed');
+      assert.equal((await catalogWrite('fixture-catalog-stale',update)).structuredContent.error.code,'REVISION_CONFLICT');
+      const worker=ok(await catalogWrite('fixture-catalog-worker',{action:'create_worker',display_name:'MCP worker fixture',skills:[],availability:{days:[1]}}));
+      assert.equal(worker.entry.role,'worker');
+      assert.deepEqual(ok(await catalogDetails(org,'workers',worker.entry.id)),worker);
+      const changedWorker=ok(await catalogWrite('fixture-catalog-worker-update',{action:'update_worker',entity_id:worker.entry.id,etag:worker.etag,
+        display_name:'MCP worker renamed',skills:['field'],availability:{days:[2]}}));
+      assert.deepEqual(changedWorker.entry.skills,['field']);
+      assert.equal((await catalogWrite('fixture-invalid-role',{action:'update_worker',entity_id:worker.entry.id,etag:changedWorker.etag,
+        display_name:'Bad',skills:[],availability:{days:[]},role:'owner'})).isError,true);
+      const column=ok(await catalogWrite('fixture-catalog-column',{action:'create_column',name:'MCP column fixture',position:1}));
+      const updatedColumn=ok(await catalogWrite('fixture-catalog-column-update',{action:'update_column',entity_id:column.entry.id,etag:column.etag,name:'MCP column renamed',position:2}));
+      const customers=ok(await catalog(org,'customers'));
+      const workflows=ok(await catalog(org,'workflows'));
+      const workers=ok(await catalog(org,'workers'));
+      assert(customers.items.some(x=>x.id==='client-a'));
+      assert(workers.items.some(x=>x.id==='worker-a'));
+      assert.equal((await catalog(foreign,'customers')).isError,true);
+      const input={organization_id:org,key:'fixture-lifecycle-create',subject:'MCP lifecycle fixture',
+        customer_id:'client-a',workflow_version_id:workflows.items[0].id};
+      assert.equal((await create({...input,organization_id:foreign})).isError,true);
+      let order=ok(await create(input)).order;
+      assert.equal(order.state,'draft');
+      assert.deepEqual(ok(await create(input)).order,order);
+      order=ok(await command(order,'confirm')).order;
+      assert.equal(order.state,'open');
+      order=ok(await command(order,'move',{column_id:column.entry.id})).order;
+      assert.equal((await catalogWrite('fixture-column-not-empty',{action:'archive_column',entity_id:column.entry.id,etag:updatedColumn.etag})).structuredContent.error.code,'COLUMN_NOT_EMPTY');
+      order=ok(await command(order,'move',{column_id:null})).order;
+      const archived=ok(await catalogWrite('fixture-column-archive',{action:'archive_column',entity_id:column.entry.id,etag:updatedColumn.etag}));
+      assert.equal(archived.entry.archived,true);
+      assert.equal((await catalogDetails(org,'columns',column.entry.id)).isError,true);
+      console.log('SO_MCP_CATALOG_PROTOCOL=PASS');
+      const task=order.tasks[0].id;
+      assert.equal((await command(order,'assign',{task_id:task,worker_id:'worker-b'})).isError,true);
+      order=ok(await command(order,'assign',{task_id:task,worker_id:'worker-a'})).order;
+      assert.equal(order.assignments[0].worker_membership_id,'worker-a');
+      assert.equal((await command({...order,revision:order.revision-1},'cancel',{reason:'stale'})).structuredContent.error.code,'REVISION_CONFLICT');
+      order=ok(await command(order,'cancel',{reason:'fixture complete'})).order;
+      assert.equal(order.state,'cancelled');
+      assert.equal(order.assignments[0].status,'ended');
+      console.log('SO_MCP_LIFECYCLE_PROTOCOL=PASS');
+      const workflow_id='mcp-workflow-fixture';
+      const createDraft={action:'create_draft',workflow_id};
+      const draft=ok(await workflowWrite('workflow-create',createDraft));
+      assert.deepEqual(ok(await workflowWrite('workflow-create',createDraft)),draft);
+      assert.deepEqual(ok(await workflowRead(org,'draft',workflow_id)),draft);
+      assert.equal((await workflowRead(foreign,'draft',workflow_id)).isError,true);
+      assert.equal((await workflowWrite('foreign-draft',createDraft,foreign)).isError,true);
+      assert.equal((await workflowWrite('empty-publish',{action:'publish_draft',workflow_id,revision:1})).structuredContent.error.code,'INVALID_WORKFLOW');
+      const definition={name:'MCP workflow fixture',stages:[{id:'stage'}],tasks:[{id:'task',stage_id:'stage'}]};
+      const edit={action:'edit_draft',workflow_id,revision:1,definition};
+      const edited=ok(await workflowWrite('workflow-edit',edit));
+      assert.equal(edited.revision,2);
+      assert.equal((await workflowWrite('stale-edit',edit)).structuredContent.error.code,'REVISION_CONFLICT');
+      const drafts=ok(await catalog(org,'workflow_drafts'));
+      assert(drafts.items.some(x=>x.id===workflow_id&&x.revision===2));
+      const publish={action:'publish_draft',workflow_id,revision:2};
+      const first=ok(await workflowWrite('workflow-publish',publish));
+      assert.equal(first.version,1);
+      assert.deepEqual(first.definition,definition);
+      assert.deepEqual(ok(await workflowWrite('workflow-publish',publish)),first);
+      assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
+      assert.equal((await workflowRead(org,'draft',workflow_id)).isError,true);
+      const cloned=ok(await workflowWrite('workflow-clone',{...createDraft,from_version_id:first.id}));
+      assert.deepEqual(cloned.definition,definition);
+      const secondDef={...definition,name:'MCP workflow fixture v2'};
+      ok(await workflowWrite('workflow-edit-v2',{...edit,definition:secondDef}));
+      const second=ok(await workflowWrite('workflow-publish-v2',publish));
+      assert.equal(second.version,2);
+      assert.deepEqual(second.definition,secondDef);
+      assert.deepEqual(ok(await workflowRead(org,'version',first.id)),first);
+      console.log('SO_MCP_WORKFLOW_PROTOCOL=PASS');
+    }
+  } else {
   console.log("SO_MCP_ASSERT=GENERIC_DENIAL");
   const generic = await client.callTool({name:'qdip_list_capabilities',arguments:{}});
   assert.equal(generic.isError,true);
@@ -202,6 +611,7 @@ try {
   console.log('SO_MCP_ASSERT=FOREIGN_PREVIEW');
   assert.equal((await preview(foreign)).isError,true);
   console.log('SO_MCP_ASSERT=COMPLETE');
+  }
 } finally {
   await client.close();
   await app.close();

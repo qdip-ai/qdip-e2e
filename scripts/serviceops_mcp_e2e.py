@@ -182,6 +182,8 @@ def scenario(core_path, so_path, mcp_path):
             # The synthetic matrix compresses multiple companies/providers into seconds.
             # Keep the limiter active but budget the fixture's aggregate write burst.
             DIP_RATE_LIMIT_WRITE="300", DIP_RATE_LIMIT_READ="300",
+            # This runner also shares one pre-auth socket-peer bucket across all synthetic identities.
+            REMOTE_PREAUTH_REQUESTS_PER_MINUTE="300",
             MONGODB_URL=MONGO, API_KEY=secrets.token_hex(32), ZITADEL_ISSUER=ISSUER,
             ZITADEL_PROJECT_ID=MCP_PROJECT, ZITADEL_INTROSPECTION_CLIENT_ID="fixture",
             ZITADEL_INTROSPECTION_CLIENT_SECRET="fixture",
@@ -255,7 +257,7 @@ def scenario(core_path, so_path, mcp_path):
 
         def token(subject, admin=False):
             now = int(time.time())
-            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT, "iat": now, "exp": now+600}
+            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT, "client_id": CLIENT, "iat": now, "exp": now+600}
             if admin:
                 claims[f"urn:zitadel:iam:org:project:{PROJECT}:roles"] = {"serviceops_admin": {EXTERNAL_ORG: "fixture"}}
             return jwt.encode(claims, signer, algorithm="RS256")
@@ -353,11 +355,11 @@ def scenario(core_path, so_path, mcp_path):
                                         json={"enabled": enabled})
                     assert response.status_code == 200 and response.json() == {"enabled": enabled}
 
-                def pay():
+                def pay(plan="start"):
                     print("SO_MCP_PHASE=PAID_PLAN", flush=True)
                     response = http.post(SO_URL+"/api/v1/admin/organizations/tenant-a/plan",
                         headers={"Authorization": "Bearer "+token("9999", admin=True)},
-                        json={"action": "paid", "plan": "start", "agreement_reference": "synthetic",
+                        json={"action": "paid", "plan": plan, "agreement_reference": "synthetic",
                               "paid_ends_on": (datetime.now(plans.TZ).date()+timedelta(days=30)).isoformat()})
                     assert response.status_code == 200 and response.json()["state"] == "paid"
 
@@ -437,6 +439,85 @@ def scenario(core_path, so_path, mcp_path):
                 finally:
                     store.close()
                 print("SO_MCP_PHASE=READ_ONLY_KERNEL_PREVIEW", flush=True)
+                if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
+                    setting = SO_URL + "/api/v1/mcp/customer-management"
+                    check("a", False, audience="lifecycle-deny")
+                    check("a", False, audience="operations-denied")
+                    assert http.put(setting, headers=headers("a"), json={"enabled": True}).status_code == 200
+                    check("a", True, audience="lifecycle")
+                    persisted = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert persisted.status_code == 200
+                    created = [order for order in persisted.json() if order["subject"] == "MCP lifecycle fixture"]
+                    assert len(created) == 1 and created[0]["state"] == "cancelled"
+                    assert len(created[0]["assignments"]) == 1 and created[0]["assignments"][0]["status"] == "ended"
+                    clients = http.get(SO_URL + "/api/v1/customers", headers=headers("a"))
+                    assert clients.status_code == 200
+                    assert len([c for c in clients.json() if c["name"] == "MCP catalog renamed" and c["phone"] == "123"]) == 1
+                    workers = http.get(SO_URL + "/api/v1/members", headers=headers("a"))
+                    assert workers.status_code == 200
+                    assert len([w for w in workers.json() if w["display_name"] == "MCP worker renamed" and w["role"] == "worker" and w["skills"] == ["field"]]) == 1
+                    columns = http.get(SO_URL + "/api/v1/board/columns", headers=headers("a"))
+                    assert columns.status_code == 200
+                    assert not any(c["name"] == "MCP column renamed" for c in columns.json())
+                    print("SO_MCP_CATALOG_PERSISTED=PASS", flush=True)
+                    workflows = http.get(SO_URL + "/api/v1/workflows", headers=headers("a"))
+                    assert workflows.status_code == 200
+                    versions = sorted([w for w in workflows.json() if w["workflow_id"] == "mcp-workflow-fixture"], key=lambda w: w["version"])
+                    assert [w["version"] for w in versions] == [1, 2]
+                    assert [w["definition"]["name"] for w in versions] == ["MCP workflow fixture", "MCP workflow fixture v2"]
+                    print("SO_MCP_WORKFLOW_PERSISTED=PASS", flush=True)
+                    check("a", False, audience="revenue-plan-denied")
+                    pay("business")
+                    check("a", True, audience="revenue")
+                    estimates = http.get(SO_URL + "/api/v1/orders/order-a-0/estimates", headers=headers("a"))
+                    assert estimates.status_code == 200
+                    revisions = estimates.json()
+                    assert [e["status"] for e in revisions] == ["superseded", "withdrawn"]
+                    assert all(e["total_minor"] == 18452 and e["currency"] == "PLN" for e in revisions)
+                    print("SO_MCP_REVENUE_PERSISTED=PASS", flush=True)
+                    check("a", False, audience="profit-plan-denied")
+                    pay("pro")
+                    check("a", True, audience="profit")
+                    persisted = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert persisted.status_code == 200
+                    selected = [o for o in persisted.json() if o["subject"] == "MCP profit fixture"]
+                    assert len(selected) == 1 and selected[0]["state"] == "open"
+                    assert selected[0]["scheduled_at"] == "2026-12-07T10:00:00+01:00"
+                    print("SO_MCP_PROFIT_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="inventory-assets")
+                    inventory = http.get(SO_URL + "/api/v1/inventory", headers=headers("a"))
+                    assert inventory.status_code == 200
+                    stock = next(row for row in inventory.json() if row["sku"] == "MCP-ALT")
+                    assert stock["on_hand"] == 10 and stock["reserved"] == 0
+                    assets = http.get(SO_URL + "/api/v1/assets", headers=headers("a"))
+                    assert assets.status_code == 200
+                    asset = next(row for row in assets.json() if row["name"] == "MCP asset renamed")
+                    assert asset["revision"] == 2 and asset["customer_id"] == "client-a"
+                    orders = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert orders.status_code == 200
+                    linked = next(row for row in orders.json() if row["subject"] == "MCP inventory asset fixture")
+                    assert linked["asset_id"] == asset["id"]
+                    print("SO_MCP_INVENTORY_ASSETS_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="operations")
+                    profile = http.get(SO_URL + "/api/v1/company/profile", headers=headers("a"))
+                    assert profile.status_code == 200 and profile.json()["name"] == "MCP operations fixture"
+                    print("SO_MCP_OPERATIONS_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="smart-di")
+                    orders = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert orders.status_code == 200
+                    recovered = next(o for o in orders.json() if o["subject"] == "MCP recovery fixture")
+                    assert len(recovered["assignments"]) == 1
+                    assert recovered["assignments"][0]["source"] == "kernel"
+                    assert recovered["assignments"][0]["manual_lock"] is True
+                    target = next(o for o in orders.json() if o["subject"] == "MCP pricing upsell fixture")
+                    estimates = http.get(SO_URL + "/api/v1/orders/" + target["id"] + "/estimates", headers=headers("a"))
+                    assert estimates.status_code == 200
+                    assert [e["status"] for e in estimates.json()] == ["superseded", "issued"]
+                    assert estimates.json()[-1]["net_minor"] == 30000
+                    print("SO_MCP_SMART_DI_PERSISTED=PASS", flush=True)
+                    assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
+                    check("a", False, audience="lifecycle-deny")
+                    print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)
                 print("SERVICEOPS_MCP_SETUP_E2E=PASS")
                 print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
         except Exception:
