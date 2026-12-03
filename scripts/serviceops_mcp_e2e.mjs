@@ -27,7 +27,7 @@ if (name === 'metadata') {
 if (name === 'route') {
   const tenant = flag, mode = count;
   assert(['a','b'].includes(tenant));
-  assert(['allow','deny','quota','ro-disabled'].includes(mode));
+  assert(['allow','deny','quota','ro-disabled','management-disabled','management-write'].includes(mode));
   const org = 'tenant-'+tenant, foreign = 'tenant-'+(tenant === 'a' ? 'b' : 'a');
   const config = loadConfig(process.env);
   const token = 'fixture-customer-'+tenant+'-token';
@@ -54,12 +54,52 @@ if (name === 'route') {
     const preview = (organization_id,order_id) => client.callTool({name:'serviceops_route_preview',
       arguments:{organization_id,order_ids:[order_id],driver_count:1}});
     const ownId = 'order-'+tenant;
-    if (mode === 'deny') {
+    const management = process.env.SO_MCP_MANAGEMENT_E2E === '1';
+    const details = (organization_id,order_id) => client.callTool({name:'serviceops_order_details',arguments:{organization_id,order_id}});
+    const update = (organization_id,order_id,patch) => client.callTool({name:'serviceops_update_order',arguments:{organization_id,order_id,...patch}});
+    if (management) assert(tools.includes('serviceops_order_details') && tools.includes('serviceops_update_order'));
+    if (mode === 'management-disabled') {
+      const denied = await details(org,ownId);
+      assert.equal(denied.isError,true);
+      assert.equal(denied.structuredContent.error.code,'MCP_MANAGEMENT_DISABLED');
+      assert.equal((await update(org,ownId,{revision:1,key:'denied',subject:'not allowed'})).isError,true);
+      console.log('SO_MCP_MANAGEMENT_DISABLED=PASS');
+    } else if (mode === 'deny') {
       assert.equal((await orders(org)).isError,true);
       assert.equal((await preview(org,ownId)).isError,true);
+      if (management) assert.equal((await update(org,ownId,{revision:1,key:'denied',subject:'not allowed'})).isError,true);
     } else if (mode === 'quota') {
       assert.equal((await preview(org,ownId)).isError,true);
     } else {
+      if (mode === 'management-write') {
+        const before = await details(org,ownId);
+        assert.notEqual(before.isError,true);
+        const order = before.structuredContent.order;
+        assert.equal(order.organization_id,org);
+        assert.equal(order.context.latitude,undefined);
+        const missing = await preview(org,ownId);
+        assert.equal(missing.isError,true);
+        assert.equal(missing.structuredContent.error.code,'NO_COORDINATES');
+        const coordinates = tenant === 'a' ? {latitude:52.2301,longitude:21.0124} : {latitude:50.0657,longitude:19.9460};
+        const patch = {revision:order.revision,key:'mcp-coordinate-restore',...coordinates};
+        assert.equal((await details(foreign,ownId)).isError,true);
+        assert.equal((await update(foreign,ownId,patch)).isError,true);
+        assert.equal((await update(org,'order-'+(tenant==='a'?'b':'a'),patch)).isError,true);
+        assert.equal((await update(org,ownId,{...patch,latitude:91})).isError,true);
+        const changed = await update(org,ownId,patch);
+        assert.notEqual(changed.isError,true);
+        const value = changed.structuredContent.order;
+        assert.equal(value.revision,order.revision+1);
+        assert.deepEqual(value.context,{...order.context,...coordinates});
+        assert.equal(value.subject,order.subject);
+        assert.equal(value.scheduled_at,order.scheduled_at);
+        assert.deepEqual((await update(org,ownId,patch)).structuredContent.order,value);
+        const stale = await update(org,ownId,{...patch,key:'stale-revision'});
+        assert.equal(stale.isError,true);
+        assert.equal(stale.structuredContent.error.code,'REVISION_CONFLICT');
+        assert.deepEqual((await details(org,ownId)).structuredContent.order,value);
+        console.log('SO_MCP_MANAGEMENT_WRITE=PASS');
+      }
       const list = await orders(org);
       assert.notEqual(list.isError,true);
       assert.equal(list.structuredContent.organization_id,org);

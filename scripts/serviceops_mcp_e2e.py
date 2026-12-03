@@ -255,7 +255,7 @@ def scenario(core_path, so_path, mcp_path):
 
         def token(subject, admin=False):
             now = int(time.time())
-            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT, "iat": now, "exp": now+600}
+            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT, "client_id": CLIENT, "iat": now, "exp": now+600}
             if admin:
                 claims[f"urn:zitadel:iam:org:project:{PROJECT}:roles"] = {"serviceops_admin": {EXTERNAL_ORG: "fixture"}}
             return jwt.encode(claims, signer, algorithm="RS256")

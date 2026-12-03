@@ -405,6 +405,10 @@ def main() -> int:
                        "SO_RO_E2E_RESULT=PASS")
             if os.environ.get("RO_POLAND_ONLY") == "1":
                 markers += ("SO_RO_POLAND_ONLY_READY=PASS",)
+            if os.environ.get("SO_MCP_ROUTE_E2E") == "1":
+                markers += ("SO_MCP_ROUTE_POLAND_REAL_CHAIN=PASS",)
+            if os.environ.get("SO_MCP_MANAGEMENT_E2E") == "1":
+                markers += ("SO_MCP_MANAGEMENT_RO_POLAND=PASS", "SO_MCP_MANAGEMENT_WRITE=PASS")
             if any(source.count(marker) != 1 for marker in markers):
                 status = "FAIL"
             else:
