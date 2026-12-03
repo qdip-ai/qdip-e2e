@@ -358,7 +358,8 @@ def main() -> int:
                            "SO_MCP_REVENUE_PROTOCOL=PASS", "SO_MCP_REVENUE_PERSISTED=PASS",
                            "SO_MCP_PROFIT_PROTOCOL=PASS", "SO_MCP_PROFIT_PERSISTED=PASS",
                            "SO_MCP_INVENTORY_ASSETS_PROTOCOL=PASS", "SO_MCP_INVENTORY_ASSETS_PERSISTED=PASS",
-                           "SO_MCP_OPERATIONS_PROTOCOL=PASS", "SO_MCP_OPERATIONS_PERSISTED=PASS")
+                           "SO_MCP_OPERATIONS_PROTOCOL=PASS", "SO_MCP_OPERATIONS_PERSISTED=PASS",
+                           "SO_MCP_SMART_RECOVERY=PASS", "SO_MCP_SMART_PRICING=PASS", "SO_MCP_SMART_UPSELL=PASS", "SO_MCP_SMART_DI_PERSISTED=PASS")
                 if any(source.count(marker) != 1 for marker in markers):
                     status = "FAIL"
                 else:

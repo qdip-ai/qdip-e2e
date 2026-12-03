@@ -502,6 +502,19 @@ def scenario(core_path, so_path, mcp_path):
                     profile = http.get(SO_URL + "/api/v1/company/profile", headers=headers("a"))
                     assert profile.status_code == 200 and profile.json()["name"] == "MCP operations fixture"
                     print("SO_MCP_OPERATIONS_PERSISTED=PASS", flush=True)
+                    check("a", True, audience="smart-di")
+                    orders = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert orders.status_code == 200
+                    recovered = next(o for o in orders.json() if o["subject"] == "MCP recovery fixture")
+                    assert len(recovered["assignments"]) == 1
+                    assert recovered["assignments"][0]["source"] == "kernel"
+                    assert recovered["assignments"][0]["manual_lock"] is True
+                    target = next(o for o in orders.json() if o["subject"] == "MCP pricing upsell fixture")
+                    estimates = http.get(SO_URL + "/api/v1/orders/" + target["id"] + "/estimates", headers=headers("a"))
+                    assert estimates.status_code == 200
+                    assert [e["status"] for e in estimates.json()] == ["superseded", "issued"]
+                    assert estimates.json()[-1]["net_minor"] == 30000
+                    print("SO_MCP_SMART_DI_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

@@ -189,7 +189,76 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
-  if (audience === 'operations' || audience === 'operations-denied') {
+  if (audience === 'smart-di') {
+    const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_operations',arguments:{organization_id,resource,...extra}});
+    const write=(command,organization_id=org)=>client.callTool({name:'serviceops_operation_command',arguments:{organization_id,command}});
+    const compute=(command,organization_id=org)=>client.callTool({name:'serviceops_compute',arguments:{organization_id,command}});
+    const ok=r=>{if(r.isError) console.log('SO_MCP_SMART_DI_ERROR='+String(r.structuredContent?.error?.code||'UNKNOWN'));assert.notEqual(r.isError,true);return r.structuredContent.result;};
+    const catalog=await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}});
+    const version=catalog.structuredContent.items.find(w=>w.workflow_id==='workflow-a').id;
+    const future=new Date(Date.now()+14*86400000);
+    future.setUTCHours(8,0,0,0);
+    const stamp=minutes=>new Date(future.getTime()+minutes*60000).toISOString();
+    const create=async(subject,key,start,end)=>{
+      const r=await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key,customer_id:'client-a',workflow_version_id:version,subject,scheduled_at:stamp(start),due_at:stamp(end)}});
+      assert.notEqual(r.isError,true);return r.structuredContent.order;
+    };
+    const slot=async(order,key,start,end,cost,resource)=>{
+      const r=await client.callTool({name:'serviceops_profit_command',arguments:{organization_id:org,key,command:{action:'add_option',order_id:order.id,starts_at:stamp(start),ends_at:stamp(end),resources:[resource],cost_minor:cost}}});
+      assert.notEqual(r.isError,true);return r.structuredContent.result;
+    };
+    let recovery=await create('MCP recovery fixture','smart-recovery-order',0,180);
+    const task_id=recovery.tasks[0].id;
+    recovery=ok(await write({action:'planned_minutes',order_id:recovery.id,task_id,body:{key:'smart-recovery-duration',revision:recovery.revision,planned_minutes:60}}));
+    await slot(recovery,'smart-recovery-slot',0,180,0,'smart-recovery-bay');
+    const confirmed=await client.callTool({name:'serviceops_order_command',arguments:{organization_id:org,order_id:recovery.id,key:'smart-recovery-confirm',revision:recovery.revision,command:{action:'confirm'}}});
+    assert.notEqual(confirmed.isError,true);
+    recovery=confirmed.structuredContent.order;
+    const request={action:'recovery_preview',body:{availability_confirmed:true,tasks:[{order_id:recovery.id,task_id,candidates:[{worker_id:'worker-a',starts_at:stamp(0)}]}]}};
+    assert.equal((await compute(request,foreign)).isError,true);
+    const proposal=ok(await compute(request));
+    assert.equal(proposal.status,'pending');
+    assert.equal(proposal.placements.length,1);
+    assert.equal(ok(await read('recovery_proposal',{entity_id:proposal.id})).status,'pending');
+    const apply={action:'recovery_apply',proposal_id:proposal.id,body:{key:'smart-recovery-apply'}};
+    assert.equal((await write(apply,foreign)).isError,true);
+    const applied=ok(await write(apply));
+    assert.equal(applied.status,'applied');
+    assert.deepEqual(ok(await write(apply)),applied);
+    assert.equal((await write({...apply,body:{key:'smart-recovery-again'}})).isError,true);
+    console.log('SO_MCP_SMART_RECOVERY=PASS');
+    const target=await create('MCP pricing upsell fixture','smart-pricing-order',240,480);
+    await slot(target,'smart-pricing-slot',240,300,1000,'smart-pricing-bay');
+    const pricing={action:'price_floor',order_id:target.id,body:{tax_rate_bp:2300,target_contribution_minor:5000,candidates_net_minor:[500,6000]}};
+    assert.equal((await compute(pricing,foreign)).isError,true);
+    const advice=ok(await compute(pricing));
+    assert.equal(advice.status,'ok');
+    assert.equal(advice.floor_net_minor,1000);
+    assert.equal(advice.direct_cost_minor,1000);
+    assert.equal(advice.opportunity_cost_minor,0);
+    assert.equal(advice.floor_gross_minor,1230);
+    assert.equal(advice.target_price_net_minor,6000);
+    assert(ok(await read('price_advice',{entity_id:target.id})).some(a=>a.id===advice.advice_id||a.advice_id===advice.advice_id));
+    console.log('SO_MCP_SMART_PRICING=PASS');
+    const extra=ok(await write({action:'upsell_service',key:'smart-upsell-service',body:{name:'MCP premium fixture',price_net_minor:20000,cost_minor:1000,duration_minutes:30}}));
+    const base=await client.callTool({name:'serviceops_revenue_command',arguments:{organization_id:org,key:'smart-upsell-base',command:{action:'issue_estimate',order_id:target.id,expected_revision:0,currency:'PLN',tax_basis:'net',lines:[{description:'Base service',quantity:1,unit_price_minor:10000}]}}});
+    assert.notEqual(base.isError,true);
+    const offer=ok(await compute({action:'upsell_offer',order_id:target.id,body:{window_minutes:30}}));
+    assert.equal(offer.status,'ok');
+    assert.equal(offer.portfolio_status,'EXACT');
+    assert.equal(offer.portfolio_delta_minor,19000);
+    assert.deepEqual(offer.offer.map(x=>x.service_id),[extra.id]);
+    const issue={action:'upsell_estimate',order_id:target.id,body:{key:'smart-upsell-issue',service_ids:[extra.id],expected_revision:1,portfolio_revision:offer.portfolio_revision}};
+    assert.equal((await compute(issue,foreign)).isError,true);
+    assert.equal((await compute({...issue,body:{...issue.body,key:'smart-upsell-stale',portfolio_revision:'0'.repeat(64)}})).isError,true);
+    const issued=ok(await compute(issue));
+    assert.equal(issued.estimate.revision,2);
+    assert.equal(issued.estimate.net_minor,30000);
+    assert.equal(issued.estimate.status,'issued');
+    assert.equal(issued.portfolio_delta_minor,19000);
+    assert.deepEqual(ok(await compute(issue)),issued);
+    console.log('SO_MCP_SMART_UPSELL=PASS');
+  } else if (audience === 'operations' || audience === 'operations-denied') {
     const tools=(await client.listTools()).tools.map(t=>t.name);
     assert(['serviceops_operations','serviceops_operation_command','serviceops_compute'].every(t=>tools.includes(t)));
     const read=(resource,extra={},organization_id=org)=>client.callTool({name:'serviceops_operations',arguments:{organization_id,resource,...extra}});
