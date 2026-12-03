@@ -474,6 +474,15 @@ def scenario(core_path, so_path, mcp_path):
                     assert [e["status"] for e in revisions] == ["superseded", "withdrawn"]
                     assert all(e["total_minor"] == 18452 and e["currency"] == "PLN" for e in revisions)
                     print("SO_MCP_REVENUE_PERSISTED=PASS", flush=True)
+                    check("a", False, audience="profit-plan-denied")
+                    pay("pro")
+                    check("a", True, audience="profit")
+                    persisted = http.get(SO_URL + "/api/v1/orders", headers=headers("a"))
+                    assert persisted.status_code == 200
+                    selected = [o for o in persisted.json() if o["subject"] == "MCP profit fixture"]
+                    assert len(selected) == 1 and selected[0]["state"] == "open"
+                    assert selected[0]["scheduled_at"] == "2026-12-07T10:00:00+01:00"
+                    print("SO_MCP_PROFIT_PERSISTED=PASS", flush=True)
                     assert http.put(setting, headers=headers("a"), json={"enabled": False}).status_code == 200
                     check("a", False, audience="lifecycle-deny")
                     print("SO_MCP_LIFECYCLE_PERSISTED=PASS", flush=True)

@@ -175,7 +175,53 @@ await client.connect(new StreamableHTTPClientTransport(config.resource,{
   fetch:(input, init)=>app.fetch(new Request(input,init))
 }));
 try {
-  if (audience === 'revenue' || audience === 'revenue-plan-denied') {
+  if (audience === 'profit' || audience === 'profit-plan-denied') {
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    assert(['serviceops_profit_options','serviceops_profit_preview','serviceops_profit_command'].every(t=>tools.includes(t)));
+    const options=(organization_id=org)=>client.callTool({name:'serviceops_profit_options',arguments:{organization_id}});
+    const preview=(organization_id=org)=>client.callTool({name:'serviceops_profit_preview',arguments:{organization_id}});
+    const write=(key,command,organization_id=org)=>client.callTool({name:'serviceops_profit_command',arguments:{organization_id,key,command}});
+    const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
+    const slot={action:'add_option',order_id:'order-a-0',starts_at:'2026-12-07T09:00:00+01:00',ends_at:'2026-12-07T10:00:00+01:00',resources:['worker-a'],cost_minor:0};
+    if(audience==='profit-plan-denied') {
+      assert.equal((await options()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await preview()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+      assert.equal((await write('profit-denied',slot)).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
+    } else {
+      assert.deepEqual(ok(await options()).items,[]);
+      assert.equal(ok(await preview()).result.status,'nothing_to_optimize');
+      assert.equal((await write('foreign-slot',slot,foreign)).isError,true);
+      const fixed=ok(await write('fixed-slot',slot)).result;
+      assert.deepEqual(ok(await write('fixed-slot',slot)).result,fixed);
+      const workflows=ok(await client.callTool({name:'serviceops_catalog',arguments:{organization_id:org,resource:'workflows'}})).items;
+      const workflow=workflows.find(w=>w.workflow_id==='workflow-a');
+      assert(workflow);
+      const draft=ok(await client.callTool({name:'serviceops_create_order',arguments:{organization_id:org,key:'profit-order',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP profit fixture'}})).order;
+      assert.equal(draft.state,'draft');
+      ok(await client.callTool({name:'serviceops_revenue_command',arguments:{organization_id:org,key:'profit-estimate',command:{
+        action:'issue_estimate',order_id:draft.id,expected_revision:0,currency:'PLN',tax_basis:'net',lines:[{description:'Work',quantity:1,unit_price_minor:20000}]}}}));
+      const alternative={...slot,order_id:draft.id,starts_at:'2026-12-07T10:00:00+01:00',ends_at:'2026-12-07T11:00:00+01:00',cost_minor:1000};
+      const candidate=ok(await write('candidate-slot',alternative)).result;
+      const proposal=ok(await preview()).result;
+      assert.equal(proposal.status,'ok');
+      assert.equal(proposal.margin_minor,19000);
+      assert.equal(proposal.selected.length,2);
+      assert.equal((await preview(foreign)).isError,true);
+      const changed=ok(await write('delete-candidate',{action:'delete_option',option_id:candidate.id})).result;
+      assert.equal(changed.status,'deleted');
+      assert.deepEqual(ok(await write('delete-candidate',{action:'delete_option',option_id:candidate.id})).result,changed);
+      assert.equal((await write('stale-decision',{action:'apply_decision',decision_id:proposal.decision_id})).structuredContent.error.code,'PROPOSAL_CONFLICT');
+      ok(await write('candidate-new',alternative));
+      const fresh=ok(await preview()).result;
+      assert.equal(fresh.status,'ok');
+      const apply={action:'apply_decision',decision_id:fresh.decision_id};
+      const applied=ok(await write('apply-profit',apply)).result;
+      assert.deepEqual(applied.accepted_orders,[draft.id]);
+      assert.deepEqual(ok(await write('apply-profit',apply)).result,applied);
+      assert.equal((await write('apply-again',apply)).structuredContent.error.code,'PROPOSAL_ALREADY_APPLIED');
+      console.log('SO_MCP_PROFIT_PROTOCOL=PASS');
+    }
+  } else if (audience === 'revenue' || audience === 'revenue-plan-denied') {
     const tools=(await client.listTools()).tools.map(t=>t.name);
     assert(['serviceops_revenue','serviceops_revenue_command'].every(t=>tools.includes(t)));
     const order_id='order-a-0';
