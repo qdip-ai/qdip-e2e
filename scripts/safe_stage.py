@@ -461,7 +461,7 @@ def main() -> int:
             if os.environ.get("SO_MCP_ROUTE_E2E") == "1":
                 markers += ("SO_MCP_ROUTE_POLAND_REAL_CHAIN=PASS",)
             if os.environ.get("SO_MCP_MANAGEMENT_E2E") == "1":
-                markers += ("SO_MCP_MANAGEMENT_RO_POLAND=PASS", "SO_MCP_MANAGEMENT_WRITE=PASS")
+                markers += ("SO_MCP_MANAGEMENT_RO_POLAND=PASS", "SO_MCP_MANAGEMENT_WRITE=PASS", "SO_MCP_MODULE_MANAGEMENT=PASS")
             if any(source.count(marker) != 1 for marker in markers):
                 status = "FAIL"
             else:
