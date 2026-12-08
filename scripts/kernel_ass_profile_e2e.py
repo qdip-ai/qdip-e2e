@@ -10,7 +10,10 @@ taken from Core tests. Checks:
      on small covers, equal optimum to default on the rest;
   4. actionability: EXACT only with OPTIMAL, no solution otherwise (incl. time limit);
   5. replay and freeze: identical manifest/replay, verify_semantic_replay positive and
-     negative, frozen Kernel v1 schema structure equal to the dev 9650b2e anchor.
+     negative, frozen Kernel v1 schema structure equal to the dev 9650b2e anchor, and the
+     full freeze evidence (all schema hashes, qualification spec/IR hashes, runtime source and
+     acceptance-test hashes) byte-identical to a baseline `--freeze-report` produced in an
+     identical environment (same Python, pydantic, pydantic_core and installed distributions).
 
 No network, no secrets, no persistence. Prints KERNEL_ASS_PROFILE_E2E=PASS on success and
 a sanitized JSON summary; exits non-zero on any failure.
@@ -19,8 +22,12 @@ a sanitized JSON summary; exits non-zero on any failure.
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import itertools
 import json
+import os
+import pathlib
+import platform
 import random
 import sys
 from decimal import Decimal
@@ -42,7 +49,6 @@ from app.runtime.contracts import (
 from app.runtime.kernel import DecisionKernel
 from app.runtime.replay import SemanticReplayMismatch, verify_semantic_replay
 from app.runtime.solver import CpSatAdapter, NormalizedSolveStatus, SolverExecutionControl
-from app.runtime.solver.cp_sat_profiles import CpSatProfile
 
 PROFILE = "pure-cover-v1"
 TIME_LIMIT_MS = 30_000
@@ -247,7 +253,61 @@ def schema_structure_sha256(model) -> str:
     })
 
 
+# Full Kernel v1 freeze evidence, minus run identity. Must be byte-identical between the
+# baseline and the candidate when both are computed in an identical environment.
+FREEZE_IDENTITY_FIELDS = {"commit_sha", "ci_run_id", "manifest_sha256"}
+
+
+def environment_fingerprint() -> dict[str, str]:
+    import app
+
+    # Installed third-party distributions only: metadata found inside the source tree under
+    # test (e.g. a checkout's own *.egg-info) is the code being compared, not the environment.
+    source_root = pathlib.Path(app.__file__).resolve().parents[1]
+    distributions = sorted(
+        f"{d.metadata['Name'].lower()}=={d.version}"
+        for d in importlib.metadata.distributions()
+        if not pathlib.Path(str(d.locate_file(""))).resolve().is_relative_to(source_root)
+    )
+    return {
+        "python": platform.python_version(),
+        "implementation": platform.python_implementation(),
+        "machine": platform.machine(),
+        "pydantic": importlib.metadata.version("pydantic"),
+        "pydantic_core": importlib.metadata.version("pydantic_core"),
+        "distributions_sha256": _sha256_json(distributions),
+    }
+
+
+def freeze_report() -> dict[str, object]:
+    from app.runtime.freeze_evidence import build_freeze_evidence
+
+    evidence = build_freeze_evidence(commit_sha="0" * 40, ci_run_id="")
+    return {
+        "environment": environment_fingerprint(),
+        "freeze": {k: v for k, v in sorted(evidence.items()) if k not in FREEZE_IDENTITY_FIELDS},
+    }
+
+
+def check_full_freeze(baseline_json: str | None, summary: dict[str, object]) -> None:
+    check(bool(baseline_json), "KERNEL_ASS_BASELINE_FREEZE (baseline --freeze-report) required")
+    baseline = json.loads(baseline_json)  # type: ignore[arg-type]
+    candidate = freeze_report()
+    summary["freeze_environment"] = candidate["environment"]
+    summary["freeze_candidate"] = candidate["freeze"]
+    check(baseline["environment"] == candidate["environment"],
+          "baseline and candidate environments differ: "
+          f"{baseline['environment']} != {candidate['environment']}")
+    differing = sorted(
+        k for k in set(baseline["freeze"]) | set(candidate["freeze"])  # type: ignore[arg-type]
+        if baseline["freeze"].get(k) != candidate["freeze"].get(k)  # type: ignore[union-attr]
+    )
+    check(not differing, f"full freeze evidence differs from baseline: {differing}")
+
+
 def main() -> int:
+    from app.runtime.solver.cp_sat_profiles import CpSatProfile
+
     summary: dict[str, object] = {"version": "qdip.e2e.kernel-ass-profile.v1", "cases": []}
     default, profile = CpSatAdapter(), CpSatAdapter(profile=CpSatProfile(PROFILE))
     check(default.profile == CpSatProfile.DEFAULT, "adapter default profile")
@@ -264,6 +324,8 @@ def main() -> int:
         check(schema_structure_sha256(model) == FROZEN_SCHEMA_STRUCTURE_SHA256[name],
               f"frozen schema structure {name}")
     print("KERNEL_ASS_FREEZE_SCHEMAS=PASS", flush=True)
+    check_full_freeze(os.environ.get("KERNEL_ASS_BASELINE_FREEZE"), summary)
+    print("KERNEL_ASS_FREEZE_FULL_HASHES=PASS", flush=True)
 
     # 1-4 positives: small (brute force) and larger pure covers.
     positives = [cover(s, 14, 12) for s in (5101, 5102, 5103, 5104)]
@@ -329,6 +391,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--freeze-report"]:
+        print("KERNEL_FREEZE_REPORT " + json.dumps(freeze_report(), sort_keys=True,
+                                                  separators=(",", ":")), flush=True)
+        sys.exit(0)
     try:
         sys.exit(main())
     except (E2EFailure, SemanticReplayMismatch) as error:
