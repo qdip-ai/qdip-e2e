@@ -25,7 +25,9 @@ or persistence.
 5. **replay/freeze:**
    - identical manifest, `ir_hash` and replay contract;
    - `verify_semantic_replay` passes, and rejects a changed spec;
-   - Kernel v1 schema hashes equal the dev `9650b2e` anchor.
+   - Kernel v1 schema structure (property names + required per definition) equals the dev
+   `9650b2e` anchor. The raw JSON-schema sha256 depends on the installed pydantic
+   (unpinned in Core), so it is recorded as evidence only.
 
 Markers:
 - `KERNEL_ASS_FREEZE_SCHEMAS`
