@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 ISSUER = "https://identity.example.invalid"
 PROJECT, MCP_PROJECT, EXTERNAL_ORG = "202", "100", "456"
@@ -155,6 +156,10 @@ def scenario(core_path, so_path, mcp_path):
 
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     script = Path(__file__).resolve()
+    warsaw = ZoneInfo("Europe/Warsaw")
+    day = datetime.now(warsaw).date() + timedelta(days=1)
+    slots = {hour: datetime(day.year, day.month, day.day, hour, tzinfo=warsaw).isoformat()
+             for hour in (9, 10, 11)}
     key = secrets.token_hex(32)
     worker_key = secrets.token_hex(32)
     # Pin the expected manifest independently before the actual SDK registers.
@@ -192,6 +197,9 @@ def scenario(core_path, so_path, mcp_path):
         pro_worker = os.environ.get("SO_MCP_PRO_WORKER_E2E") == "1"
         fixture_budget = "500" if pro_worker or os.environ.get("SO_MCP_TASK_EXECUTION_E2E") == "1" else "300"
         env = dict(os.environ, E2E_CERT=str(cert), E2E_TLS_KEY=str(tls_key),
+            E2E_FIXTURE_DAY=day.isoformat(), E2E_FIXTURE_SLOT_09=slots[9],
+            E2E_FIXTURE_SLOT_10=slots[10], E2E_FIXTURE_SLOT_11=slots[11],
+            E2E_FIXTURE_WARRANTY_END=(day + timedelta(days=365)).isoformat(),
             E2E_JWT_PUBLIC=str(jwt_public), SSL_CERT_FILE=str(cert), NODE_EXTRA_CA_CERTS=str(cert),
             # The synthetic matrix compresses multiple companies/providers into seconds.
             # Keep the limiter active but budget the fixture's aggregate write burst.
@@ -260,7 +268,7 @@ def scenario(core_path, so_path, mcp_path):
                     order = core.create_order(owner, f"client-{name}", version, "Synthetic order",
                                               order_id=f"order-{name}-{n}", key=f"order-{n}")
                     order = core.update_order(owner, order.id, order.revision, subject=order.subject,
-                        context=order.context, scheduled_at="2026-12-07T09:00:00+01:00",
+                        context=order.context, scheduled_at=slots[9],
                         due_at=None, key=f"schedule-{n}")
                     core.confirm_order(owner, order.id, order.revision, key=f"confirm-{n}")
             plans.start_trial(core, "tenant-b", "fixture")
@@ -487,7 +495,7 @@ def scenario(core_path, so_path, mcp_path):
                     assert len(created[0]["assignments"]) == 1 and created[0]["assignments"][0]["status"] == "ended"
                     clients = http.get(SO_URL + "/api/v1/customers", headers=headers("a"))
                     assert clients.status_code == 200
-                    assert len([c for c in clients.json() if c["name"] == "MCP catalog renamed" and c["phone"] == "123"]) == 1
+                    assert len([c for c in clients.json() if c["name"] == "MCP catalog renamed" and c["phone"] == "+48123456789"]) == 1
                     workers = http.get(SO_URL + "/api/v1/members", headers=headers("a"))
                     assert workers.status_code == 200
                     assert len([w for w in workers.json() if w["display_name"] == "MCP worker renamed" and w["role"] == "worker" and w["skills"] == ["field"]]) == 1
@@ -517,7 +525,7 @@ def scenario(core_path, so_path, mcp_path):
                     assert persisted.status_code == 200
                     selected = [o for o in persisted.json() if o["subject"] == "MCP profit fixture"]
                     assert len(selected) == 1 and selected[0]["state"] == "open"
-                    assert selected[0]["scheduled_at"] == "2026-12-07T10:00:00+01:00"
+                    assert datetime.fromisoformat(selected[0]["scheduled_at"]) == datetime.fromisoformat(slots[10])
                     print("SO_MCP_PROFIT_PERSISTED=PASS", flush=True)
                     check("a", True, audience="inventory-assets")
                     inventory = http.get(SO_URL + "/api/v1/inventory", headers=headers("a"))
