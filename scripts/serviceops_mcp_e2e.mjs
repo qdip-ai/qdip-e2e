@@ -9,6 +9,14 @@ import { loadConfig, requiredAuthorizationScopes } from '../dist/config.js';
 import { validateClaims } from '../dist/auth.js';
 
 const [name, flag, count, audience, provider = "chatgpt"] = process.argv.slice(2);
+const fixtureDay = process.env.E2E_FIXTURE_DAY;
+const fixtureSlot09 = process.env.E2E_FIXTURE_SLOT_09;
+const fixtureSlot10 = process.env.E2E_FIXTURE_SLOT_10;
+const fixtureSlot11 = process.env.E2E_FIXTURE_SLOT_11;
+const fixtureWarrantyEnd = process.env.E2E_FIXTURE_WARRANTY_END;
+assert.match(fixtureDay ?? '', /^\d{4}-\d{2}-\d{2}$/);
+for (const slot of [fixtureSlot09, fixtureSlot10, fixtureSlot11]) assert(Number.isFinite(Date.parse(slot)));
+assert.match(fixtureWarrantyEnd ?? '', /^\d{4}-\d{2}-\d{2}$/);
 if (name === 'pro-worker') {
   const mode = flag, organization_id = 'tenant-worker';
   const config = loadConfig(process.env);
@@ -378,7 +386,7 @@ try {
       const template=ok(await write({action:'repeat_template',body:{key:'fixture-repeat-template',customer_id:'client-a',workflow_version_id:workflow.id,subject:'MCP recurring fixture'}}));
       const templateId=template.id;
       assert(templateId);
-      const schedule=ok(await write({action:'repeat_schedule',template_id:templateId,body:{key:'fixture-repeat-schedule',expected_revision:0,mode:'calendar',unit:'days',interval:30,start_date:'2026-12-07',local_time:'09:00',timezone:'Europe/Warsaw'}}));
+      const schedule=ok(await write({action:'repeat_schedule',template_id:templateId,body:{key:'fixture-repeat-schedule',expected_revision:0,mode:'calendar',unit:'days',interval:30,start_date:fixtureDay,local_time:'09:00',timezone:'Europe/Warsaw'}}));
       assert.equal(schedule.revision,1);
       assert.equal(ok(await read('repeat_schedule',{entity_id:templateId})).revision,1);
       assert.equal((await read('repeat_schedule',{entity_id:templateId},foreign)).isError,true);
@@ -454,7 +462,7 @@ try {
     order=ok(await write(aw,'asset-associate',{action:'set_order_asset',order_id:order.id,revision:order.revision,asset_id:asset.id})).result;
     assert.equal(order.asset_id,asset.id);
     assert.equal(ok(await read(assetTool,'history',{asset_id:asset.id})).result.items.length,0);
-    assert.equal((await write(aw,'premature-warranty',{action:'record_warranty',asset_id:asset.id,order_id:order.id,expected_revision:0,terms:'Fixture',starts_on:'2026-12-07',ends_on:'2027-12-07'})).isError,true);
+    assert.equal((await write(aw,'premature-warranty',{action:'record_warranty',asset_id:asset.id,order_id:order.id,expected_revision:0,terms:'Fixture',starts_on:fixtureDay,ends_on:fixtureWarrantyEnd})).isError,true);
     console.log('SO_MCP_INVENTORY_ASSETS_PROTOCOL=PASS');
   } else if (audience === 'profit' || audience === 'profit-plan-denied') {
     const tools=(await client.listTools()).tools.map(t=>t.name);
@@ -463,7 +471,7 @@ try {
     const preview=(organization_id=org)=>client.callTool({name:'serviceops_profit_preview',arguments:{organization_id}});
     const write=(key,command,organization_id=org)=>client.callTool({name:'serviceops_profit_command',arguments:{organization_id,key,command}});
     const ok=result=>{assert.notEqual(result.isError,true);return result.structuredContent;};
-    const slot={action:'add_option',order_id:'order-a-0',starts_at:'2026-12-07T09:00:00+01:00',ends_at:'2026-12-07T10:00:00+01:00',resources:['worker-a'],cost_minor:0};
+    const slot={action:'add_option',order_id:'order-a-0',starts_at:fixtureSlot09,ends_at:fixtureSlot10,resources:['worker-a'],cost_minor:0};
     if(audience==='profit-plan-denied') {
       assert.equal((await options()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
       assert.equal((await preview()).structuredContent.error.code,'PLAN_FEATURE_REQUIRED');
@@ -481,7 +489,7 @@ try {
       assert.equal(draft.state,'draft');
       ok(await client.callTool({name:'serviceops_revenue_command',arguments:{organization_id:org,key:'profit-estimate',command:{
         action:'issue_estimate',order_id:draft.id,expected_revision:0,currency:'PLN',tax_basis:'net',lines:[{description:'Work',quantity:1,unit_price_minor:20000}]}}}));
-      const alternative={...slot,order_id:draft.id,starts_at:'2026-12-07T10:00:00+01:00',ends_at:'2026-12-07T11:00:00+01:00',cost_minor:1000};
+      const alternative={...slot,order_id:draft.id,starts_at:fixtureSlot10,ends_at:fixtureSlot11,cost_minor:1000};
       const candidate=ok(await write('candidate-slot',alternative)).result;
       const proposal=ok(await preview()).result;
       assert.equal(proposal.status,'ok');
@@ -559,7 +567,7 @@ try {
       assert.deepEqual(ok(await catalogWrite('fixture-catalog-client',newCustomer)),customer);
       assert.deepEqual(ok(await catalogDetails(org,'customers',customer.entry.id)),customer);
       assert.equal((await catalogDetails(foreign,'customers',customer.entry.id)).isError,true);
-      const update={action:'update_customer',entity_id:customer.entry.id,etag:customer.etag,name:'MCP catalog renamed',phone:'123',email:'fixture@example.test',address:''};
+      const update={action:'update_customer',entity_id:customer.entry.id,etag:customer.etag,name:'MCP catalog renamed',phone:'+48123456789',email:'fixture@example.test',address:''};
       const changed=ok(await catalogWrite('fixture-catalog-update',update));
       assert.equal(changed.entry.name,'MCP catalog renamed');
       assert.equal((await catalogWrite('fixture-catalog-stale',update)).structuredContent.error.code,'REVISION_CONFLICT');
@@ -715,7 +723,7 @@ try {
     assert.deepEqual(plan.structuredContent.items.map(item => item.order_id).sort(),
       Array.from({length:Number(count)},(_,i)=>'order-'+name+'-'+i));
     console.log('SO_MCP_ASSERT=PREVIEW_WORKER_DAY');
-    assert(plan.structuredContent.items.every(item => item.worker_id === 'worker-'+name && item.day === '2026-12-07'));
+    assert(plan.structuredContent.items.every(item => item.worker_id === 'worker-'+name && item.day === fixtureDay));
     console.log('SO_MCP_ASSERT=PREVIEW_COMPLETE');
     assert.deepEqual(plan.structuredContent.unassigned,[]);
     assert.deepEqual(plan.structuredContent.excluded,[]);
