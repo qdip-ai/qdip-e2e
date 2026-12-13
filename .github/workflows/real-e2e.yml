@@ -367,11 +367,23 @@ jobs:
       - name: Run independent ServiceOps web checks
         if: ${{ !cancelled() }}
         run: |
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- bash -c 'if test -f pnpm-lock.yaml; then corepack enable && corepack prepare pnpm@10.22.0 --activate && pnpm install --frozen-lockfile; else npm ci; fi'
-          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- bash -c 'if test -f pnpm-lock.yaml; then pnpm exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"; else npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"; fi'
+          if test -f serviceops/web/pnpm-lock.yaml; then
+            corepack enable
+            corepack prepare pnpm@10.22.0 --activate
+            python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- pnpm install --frozen-lockfile
+            python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- pnpm exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"
+          else
+            python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
+            python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"
+          fi
       - name: Verify ServiceOps web build
         if: ${{ !cancelled() }}
-        run: python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c 'if test -f pnpm-lock.yaml; then pnpm run build; else npm run build; fi'
+        run: |
+          if test -f serviceops/web/pnpm-lock.yaml; then
+            python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- pnpm run build
+          else
+            python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
+          fi
 
 
   serviceops-ro-data-preparation:
