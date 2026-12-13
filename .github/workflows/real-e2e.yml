@@ -295,7 +295,7 @@ jobs:
       github.event.repository.private == false &&
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.head_ref == 'test/152-serviceops-mcp-operations' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp')) ||
+        (github.head_ref == 'test/152-serviceops-mcp-operations' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp' || github.head_ref == 'fix/190-serviceops-e2e-fixtures')) ||
        (github.event_name == 'workflow_dispatch' && inputs.rr_contract_mode == 'serviceops-customer-mcp'))
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -311,7 +311,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-core
-          ref: ${{ github.event_name == 'pull_request' && '2989f529b72bd8157a9c422c94bf27679d2a637b' || inputs.backend_ref }}
+          ref: ${{ github.head_ref == 'fix/190-serviceops-e2e-fixtures' && 'e35e15f3c0b9b2aa19b438e9954a789628be0328' || (github.event_name == 'pull_request' && '2989f529b72bd8157a9c422c94bf27679d2a637b' || inputs.backend_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: backend
           persist-credentials: false
@@ -319,7 +319,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-serviceops
-          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && 'c30ce27c56d8188465b4246f95b8b5e8f16e4970' || github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
+          ref: ${{ github.head_ref == 'fix/190-serviceops-e2e-fixtures' && 'f7e5e7778db14827c1c2e6d1a4f868c0b766fd30' || github.head_ref == 'test/533-pro-worker-mcp' && 'c30ce27c56d8188465b4246f95b8b5e8f16e4970' || github.head_ref == 'test/owner-mcp-task-execution' && 'b2274630d4e4fe82b3042904f02b2d77453a9c7d' || github.head_ref == 'test/185-serviceops-mcp-management' && '18574ea1a15c1f3a2cb8829a433ddede53562e84' || github.head_ref == 'test/183-serviceops-mcp-route' && '986e1040648ae6c2787c1df3284720abafaa8bb5' || (github.event_name == 'pull_request' && '4a40e494834de6c6425779138ca8ac3e70c0b256' || inputs.serviceops_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: serviceops
           persist-credentials: false
@@ -327,7 +327,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
+          ref: ${{ github.head_ref == 'fix/190-serviceops-e2e-fixtures' && '2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04' || github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
@@ -347,7 +347,7 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/worker serviceops-worker-install -- docker build --tag qdip-serviceops-mcp-e2e-worker:fixture .
           python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
       - name: Run focused MCP route protocol regressions
-        if: github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp'
+        if: github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp' || github.head_ref == 'fix/190-serviceops-e2e-fixtures'
         run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp serviceops-mcp-regression -- node --test test/serviceops-customer.test.mjs
       - name: Run focused ServiceOps regressions
         run: python suite/scripts/safe_stage.py --timeout 120 --cwd serviceops serviceops-mcp-regression -- python -m unittest -v tests.test_mcp_customer
@@ -357,9 +357,9 @@ jobs:
           bash suite/scripts/start_mongo_native.sh
       - name: Run actual MCP to ServiceOps to Core authorization
         env:
-          SO_MCP_LIFECYCLE_E2E: ${{ (github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution') && '1' || '0' }}
-          SO_MCP_PRO_WORKER_E2E: ${{ github.head_ref == 'test/533-pro-worker-mcp' && '1' || '0' }}
-          SO_MCP_TASK_EXECUTION_E2E: ${{ github.head_ref == 'test/owner-mcp-task-execution' && '1' || '0' }}
+          SO_MCP_LIFECYCLE_E2E: ${{ (github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'fix/190-serviceops-e2e-fixtures' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+          SO_MCP_PRO_WORKER_E2E: ${{ (github.head_ref == 'test/533-pro-worker-mcp' || github.head_ref == 'fix/190-serviceops-e2e-fixtures' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+          SO_MCP_TASK_EXECUTION_E2E: ${{ (github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'fix/190-serviceops-e2e-fixtures' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
           PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/serviceops
         run: |
           cp suite/scripts/serviceops_mcp_e2e.mjs mcp/test/e2e-serviceops-customer.mjs
@@ -367,11 +367,11 @@ jobs:
       - name: Run independent ServiceOps web checks
         if: ${{ !cancelled() }}
         run: |
-          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- npm ci
-          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"
+          python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-install -- bash -c 'if test -f pnpm-lock.yaml; then corepack enable && corepack prepare pnpm@10.22.0 --activate && pnpm install --frozen-lockfile; else npm ci; fi'
+          python suite/scripts/safe_stage.py --timeout 180 --cwd serviceops/web serviceops-web-test -- bash -c 'if test -f pnpm-lock.yaml; then pnpm exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"; else npm test -- --reporter=json --outputFile="$RUNNER_TEMP/so-web-vitest.json"; fi'
       - name: Verify ServiceOps web build
         if: ${{ !cancelled() }}
-        run: python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- npm run build
+        run: python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/web serviceops-web-build -- bash -c 'if test -f pnpm-lock.yaml; then pnpm run build; else npm run build; fi'
 
 
   serviceops-ro-data-preparation:
