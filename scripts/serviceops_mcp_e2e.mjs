@@ -14,9 +14,11 @@ const fixtureSlot09 = process.env.E2E_FIXTURE_SLOT_09;
 const fixtureSlot10 = process.env.E2E_FIXTURE_SLOT_10;
 const fixtureSlot11 = process.env.E2E_FIXTURE_SLOT_11;
 const fixtureWarrantyEnd = process.env.E2E_FIXTURE_WARRANTY_END;
-assert.match(fixtureDay ?? '', /^\d{4}-\d{2}-\d{2}$/);
-for (const slot of [fixtureSlot09, fixtureSlot10, fixtureSlot11]) assert(Number.isFinite(Date.parse(slot)));
-assert.match(fixtureWarrantyEnd ?? '', /^\d{4}-\d{2}-\d{2}$/);
+if (name === 'a' || name === 'b') {
+  assert.match(fixtureDay ?? '', /^\d{4}-\d{2}-\d{2}$/);
+  for (const slot of [fixtureSlot09, fixtureSlot10, fixtureSlot11]) assert(Number.isFinite(Date.parse(slot)));
+  assert.match(fixtureWarrantyEnd ?? '', /^\d{4}-\d{2}-\d{2}$/);
+}
 if (name === 'pro-worker') {
   const mode = flag, organization_id = 'tenant-worker';
   const config = loadConfig(process.env);
