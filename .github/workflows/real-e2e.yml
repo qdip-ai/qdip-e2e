@@ -346,6 +346,22 @@ jobs:
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops serviceops-install -- python -m pip install .
           python suite/scripts/safe_stage.py --timeout 300 --cwd serviceops/worker serviceops-worker-install -- docker build --tag qdip-serviceops-mcp-e2e-worker:fixture .
           python suite/scripts/safe_stage.py --timeout 300 --cwd mcp mcp-build -- bash -c "npm ci && npm run build"
+      - name: Checkout documented FE integration revision
+        if: github.head_ref == 'test/152-current-serviceops-security'
+        uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-future-engine
+          ref: b60f698053d46f38517eb0715b8547f4b3c46dae
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          path: future-engine
+          persist-credentials: false
+      - name: Run actual FE artifact to ServiceOps tenant boundary
+        if: github.head_ref == 'test/152-current-serviceops-security'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/serviceops:${{ github.workspace }}/future-engine
+        run: |
+          printf 'future-engine='; git -C future-engine rev-parse HEAD
+          python suite/scripts/safe_stage.py --timeout 120 serviceops-fe-e2e -- python suite/scripts/serviceops_fe_e2e.py
       - name: Run focused MCP route protocol regressions
         if: github.head_ref == 'test/152-current-serviceops-security' || github.head_ref == 'test/183-serviceops-mcp-route' || github.head_ref == 'test/185-serviceops-mcp-management' || github.head_ref == 'test/owner-mcp-task-execution' || github.head_ref == 'test/533-pro-worker-mcp' || github.head_ref == 'fix/190-serviceops-e2e-fixtures'
         run: python suite/scripts/safe_stage.py --timeout 120 --cwd mcp serviceops-mcp-regression -- node --test test/serviceops-customer.test.mjs
