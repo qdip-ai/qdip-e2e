@@ -623,7 +623,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-rr
-          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && '322d235b2ec408cb2d27879797c9e65c21ed14ab' || ('452d7744916910f67479a3e4c15ee90f6ee5dab5') }}
+          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && '76f08e35f0456f9ed13fc0bea809707fb608c6e5' || ('452d7744916910f67479a3e4c15ee90f6ee5dab5') }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: rr
           persist-credentials: false
