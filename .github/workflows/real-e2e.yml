@@ -327,7 +327,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && 'd6f9a2d7e327d995c75f6cf42f80b4f69c6b0409' || (github.head_ref == 'fix/190-serviceops-e2e-fixtures' && '2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04' || github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref)) }}
+          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && '2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04' || (github.head_ref == 'fix/190-serviceops-e2e-fixtures' && '2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04' || github.head_ref == 'test/533-pro-worker-mcp' && '0227ef475c8225e7db516fef7b2a21a16c8e493a' || github.head_ref == 'test/owner-mcp-task-execution' && '8acbb86be12bf2a9597593f790a037490f96a54a' || github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || github.head_ref == 'test/183-serviceops-mcp-route' && '76361ebeff4341708f1e0bf9563d7d25ff3f3e47' || (github.event_name == 'pull_request' && 'bb3dd7c34e320c151e950da5bdb6364f51023a4a' || inputs.mcp_ref)) }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
@@ -500,7 +500,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qdip-ai/qdip-mcp
-          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && 'd6f9a2d7e327d995c75f6cf42f80b4f69c6b0409' || (github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47') }}
+          ref: ${{ github.head_ref == 'test/152-current-serviceops-security' && '2f1579111ad40b8df8616d10e0d7ddd3fe0ddb04' || (github.head_ref == 'test/185-serviceops-mcp-management' && 'fbdd575727c58ebeec3243ff4034f5166f63b675' || '76361ebeff4341708f1e0bf9563d7d25ff3f3e47') }}
           token: ${{ secrets.QDIP_READ_TOKEN }}
           path: mcp
           persist-credentials: false
