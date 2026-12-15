@@ -98,16 +98,14 @@ def run_so() -> None:
     print("SO_RO_CHILD_PHASE=" + phase, flush=True)
     try:
         import uvicorn
-        from types import SimpleNamespace
         from serviceops_api import auth
         from serviceops_api.app import app
 
         phase = "JWT_FIXTURE"
         print("SO_RO_CHILD_PHASE=" + phase, flush=True)
         public = serialization.load_pem_public_key(Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes())
-        # Only the provider JWKS is synthetic; signature/claims/membership remain real.
-        auth._keys = lambda issuer: SimpleNamespace(
-            get_signing_key_from_jwt=lambda token: SimpleNamespace(key=public))
+        from serviceops_identity_fixture import install_serviceops_identity_fixture
+        install_serviceops_identity_fixture(auth, public)
         phase = "UVICORN"
         print("SO_RO_CHILD_PHASE=" + phase, flush=True)
         tls = {"ssl_certfile": os.environ["E2E_CERT"], "ssl_keyfile": os.environ["E2E_TLS_KEY"]} if MCP_ROUTE_E2E else {}

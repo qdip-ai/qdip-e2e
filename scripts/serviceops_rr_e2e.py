@@ -177,9 +177,11 @@ def run(backend, rr, temp):
         with httpx.Client(verify=str(ca), timeout=1, trust_env=False) as client:
             wait_http(client, SO+"/health", children[-1])
 
-        def headers(name, org=None):
+        def headers(name, org=None, client_id="fixture-client"):
             now = int(time.time())
             claims = {"iss":ISSUER,"aud":PROJECT,"sub":"subject-"+name,"iat":now,"exp":now+600}
+            if client_id is not None:
+                claims["client_id"] = client_id
             return {"Authorization":"Bearer "+jwt.encode(claims,signer,algorithm="RS256"),
                     "X-Organization-ID":org or "tenant-"+name}
 
@@ -207,6 +209,10 @@ def run(backend, rr, temp):
                 assert response.status_code==status, f"{method} {path}: {response.status_code} != {status}"
                 return response.json() if response.content else None
 
+            for invalid_client in (None, "foreign-client"):
+                denied = client.post(SO+"/api/v1/modules/rr/connect", headers=headers("a", client_id=invalid_client), json={"options":{}})
+                assert denied.status_code == 403
+            print("SO_RR_BROWSER_CLIENT_ISOLATION=PASS", flush=True)
             for name in ("a","b"):
                 call("POST","/modules/rr/connect",{"options":{}},name=name,status=204)
             ka,kb=managed("a"),managed("b")

@@ -24,6 +24,7 @@ ALLOWED = {
     "serviceops-install", "serviceops-worker-install", "mcp-build", "serviceops-mcp-e2e",
     "serviceops-mcp-regression", "serviceops-web-build",
     "serviceops-web-install", "serviceops-web-test",
+    "serviceops-fe-e2e",
     "rr-serviceops-install", "serviceops-rr-regression", "serviceops-rr-e2e", "rr-stateless-e2e", "rr-serviceops-web-build",
     "ro-ingress-image", "ro-worker-image", "ro-edge-image", "ro-road-graph", "serviceops-ro-e2e",
     "ro-national-graph", "ro-national-geocoder", "ro-geocoder-download", "ro-prepared-runtime", "ro-prepared-index-ready", "ro-release-assembly-regression",
@@ -133,6 +134,17 @@ def main() -> int:
                 print(evidence)
             elif status == "PASS":
                 status = "FAIL"
+    if args.stage == "serviceops-fe-e2e" and path.exists():
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for marker in ("REAL_MODEL", "TENANT_ARTIFACTS", "API_ISOLATION", "STALE_AND_MISBOUND_FEED", "NO_MUTATION"):
+            evidence = f"SO_FE_{marker}=PASS"
+            if lines.count(evidence) == 1:
+                print(evidence)
+            elif status == "PASS":
+                status = "FAIL"
+        for line in lines:
+            if re.fullmatch(r"SO_FE_FAILURE_LINE=[0-9]{1,5}|SO_FE_FAILURE_TYPE=[A-Za-z_][A-Za-z0-9_]{0,80}", line):
+                print(line)
     if args.stage == "serviceops-rr-e2e" and path.exists():
         source = path.read_text(encoding="utf-8", errors="replace")
         for line in source.splitlines():

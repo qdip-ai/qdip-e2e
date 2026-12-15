@@ -84,15 +84,12 @@ def run_so():
     import httpx
     import uvicorn
     from cryptography.hazmat.primitives import serialization
-    from types import SimpleNamespace
     from serviceops_api import auth
     from serviceops_api.app import app, http_client, kernel_http_client
 
     public = serialization.load_pem_public_key(Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes())
-    # Provider JWKS is the only substituted dependency; actual JWT signature,
-    # audience, issuer, membership and plan enforcement remain unchanged.
-    auth._keys = lambda issuer: SimpleNamespace(
-        get_signing_key_from_jwt=lambda token: SimpleNamespace(key=public))
+    from serviceops_identity_fixture import install_serviceops_identity_fixture
+    install_serviceops_identity_fixture(auth, public)
     # Redirect only the fixed public metadata URL to the real isolated MCP
     # handler. This is test DNS routing, not a mocked metadata response.
     def route_metadata(request):
