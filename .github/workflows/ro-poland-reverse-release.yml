@@ -34,7 +34,22 @@ jobs:
             --tag ro-osm-geocoder-0a74acd66dd8692f \
             --manifest-sha256 e047ab0b6fb4ca8a2c085919cceb3271900103518673da27c0810881d6d1a276 \
             --output base
-          python -m qdip_route_optimizer.geocoder.download --city poland --output poland.osm.pbf
+          if python -m qdip_route_optimizer.geocoder.download --city poland --output poland.osm.pbf; then
+            echo "QDIP_POLAND_SOURCE=geofabrik"
+          else
+            # OpenStreetMap France's exact public extract snapshot; verify
+            # strong ETag and content length before importing, retain SHA-256.
+            expected_etag='"6b20a81e-91a0848b"'
+            curl --fail --location --silent --show-error --retry 2 --retry-all-errors \
+              --connect-timeout 20 --max-time 1800 --max-filesize 2443216011 \
+              --header "If-Match: $expected_etag" --dump-header poland.headers \
+              --output poland.osm.pbf \
+              'https://download.openstreetmap.fr/extracts/europe/poland-latest.osm.pbf'
+            actual_etag=$(tr -d '\r' < poland.headers | awk 'tolower($1)=="etag:" {print $2}' | tail -1)
+            test "$actual_etag" = "$expected_etag"
+            test "$(stat -c %s poland.osm.pbf)" -eq 2443216011
+            echo "QDIP_POLAND_SOURCE=osm-france"
+          fi
           mkdir -p index release
           python - <<'PY'
           import sqlite3
@@ -97,7 +112,7 @@ jobs:
           (cd release && sha256sum -c SHA256SUMS)
           digest="$(sha256sum release/SHA256SUMS | cut -d ' ' -f1)"
           tag="ro-osm-geocoder-${digest:0:16}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Qualified Polish forward and reverse OSM address data" --notes "Data only. Data © OpenStreetMap contributors (ODbL 1.0, https://www.openstreetmap.org/copyright). Extracts from Geofabrik and BBBike. SHA256SUMS digest: $digest. RO code pin: 24661a5a3a13a2ffa704804cb09e58a27658d6a9."
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Qualified Polish forward and reverse OSM address data" --notes "Data only. Data © OpenStreetMap contributors (ODbL 1.0, https://www.openstreetmap.org/copyright). Extracts from Geofabrik or OpenStreetMap France (prepare job records the Polish source) and BBBike. SHA256SUMS digest: $digest. RO code pin: 24661a5a3a13a2ffa704804cb09e58a27658d6a9."
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" release/SHA256SUMS release/data.tar.gz.part-*
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           public_digest="$(curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/SHA256SUMS" | sha256sum | cut -d ' ' -f1)"
