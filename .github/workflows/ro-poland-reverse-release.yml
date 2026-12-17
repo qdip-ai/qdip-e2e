@@ -1,0 +1,102 @@
+name: Publish qualified Poland reverse geocoder data
+on:
+  push:
+    branches: [release/poland-geocoder-reverse-v1]
+    paths: [.github/workflows/ro-poland-reverse-release.yml]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: github.repository == 'qdip-ai/qdip-e2e' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: qdip-ai/qdip-ro
+          ref: 24661a5a3a13a2ffa704804cb09e58a27658d6a9
+          token: ${{ secrets.QDIP_READ_TOKEN }}
+          persist-credentials: false
+          path: ro
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Assemble and qualify public Polish address data
+        env:
+          PYTHONPATH: ro/src
+        run: |
+          set -euo pipefail
+          python -m pip install 'osmium>=4,<5' 'fastapi>=0.116,<1' 'pydantic>=2.11,<3' 'httpx>=0.28,<1'
+          python ro/services/route_optimizer_data/fetch_release.py --kind geocoder \
+            --tag ro-osm-geocoder-0a74acd66dd8692f \
+            --manifest-sha256 e047ab0b6fb4ca8a2c085919cceb3271900103518673da27c0810881d6d1a276 \
+            --output base
+          python -m qdip_route_optimizer.geocoder.download --city poland --output poland.osm.pbf
+          mkdir -p index release
+          python - <<'PY'
+          import sqlite3
+          with sqlite3.connect("index/addresses.sqlite") as db:
+              db.execute("ATTACH DATABASE 'file:base/addresses.sqlite?mode=ro' AS previous")
+              db.execute("CREATE TABLE points(city TEXT NOT NULL, street TEXT NOT NULL, house TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, PRIMARY KEY(city,street,house,lat,lon))")
+              db.execute("INSERT INTO main.points SELECT * FROM previous.points")
+          PY
+          python -m qdip_route_optimizer.geocoder.ingest --city poland --pbf poland.osm.pbf --database index/addresses.sqlite
+          national_sha=$(sha256sum poland.osm.pbf)
+          rm poland.osm.pbf
+          sha_line=$(grep -v '  poland.osm.pbf$' base/sources.sha256)
+          printf '%s\n' "$national_sha" "$sha_line" > index/sources.sha256
+          python -m qdip_route_optimizer.geocoder.qualify --city poland --database index/addresses.sqlite
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          from qdip_route_optimizer.geocoder.index import lookup_batch, reverse_poland, normalize, street_key, house_key
+          path=Path("index/addresses.sqlite")
+          with sqlite3.connect(path) as db:
+              assert db.execute("PRAGMA quick_check").fetchone()==("ok",)
+              assert db.execute("SELECT COUNT(*) FROM poland_reverse_points").fetchone()[0]>=100000
+              matches=0
+              for a,b,city,street,house,postcode in db.execute("SELECT lat,lon,locality,street,house,postcode FROM poland_reverse_points WHERE lat_cell BETWEEN 50010 AND 50150 AND lon_cell BETWEEN 19800 AND 20150 AND locality='Kraków' AND street<>'' AND postcode<>'' ORDER BY lat_cell,lon_cell,lat,lon LIMIT 3000"):
+                  result=reverse_poland(path,a,b)
+                  if result["status"]!="MATCH": continue
+                  point=result["address_fields"]
+                  if (normalize(point["locality"]),street_key(point["street"]),house_key(point["building"]),point["postal_code"])!=(normalize(city),street_key(street),house_key(house),postcode): continue
+                  resolved=lookup_batch(path,"poland",[f"{street} {house}, {city}, {postcode}"])[0]
+                  if resolved["status"]=="MATCH": matches+=1
+                  if matches>=10: break
+              assert matches>=10, matches
+              assert reverse_poland(path,52.5200,13.4050)["status"]=="NOT_FOUND"
+              print(f"QDIP_POLAND_REVERSE_ROUND_TRIPS={matches}")
+          PY
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C index -cf - addresses.sqlite sources.sha256 | gzip -1 -n | split -b 1G -d -a 3 - release/data.tar.gz.part-
+          (cd release && sha256sum data.tar.gz.part-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualified-poland-reverse
+          path: release/
+          retention-days: 2
+          compression-level: 0
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualified-poland-reverse
+          path: release
+      - name: Publish only immutable checked public data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          digest="$(sha256sum release/SHA256SUMS | cut -d ' ' -f1)"
+          tag="ro-osm-geocoder-${digest:0:16}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Qualified Polish forward and reverse OSM address data" --notes "Data only. Data © OpenStreetMap contributors (ODbL 1.0, https://www.openstreetmap.org/copyright). Extracts from Geofabrik and BBBike. SHA256SUMS digest: $digest. RO code pin: 24661a5a3a13a2ffa704804cb09e58a27658d6a9."
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" release/SHA256SUMS release/data.tar.gz.part-*
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          public_digest="$(curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/SHA256SUMS" | sha256sum | cut -d ' ' -f1)"
+          test "$public_digest" = "$digest"
+          echo "RO_PUBLIC_DATA_RELEASE=geocoder tag=$tag manifest_sha256=$digest"
