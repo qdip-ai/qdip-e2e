@@ -5,6 +5,9 @@ on:
     paths: [.github/workflows/ro-poland-reverse-release.yml]
 permissions:
   contents: read
+concurrency:
+  group: ro-poland-reverse-release-v1
+  cancel-in-progress: true
 jobs:
   prepare:
     if: github.repository == 'qdip-ai/qdip-e2e' && github.event.repository.private == false
@@ -35,7 +38,7 @@ jobs:
           mkdir -p index release
           python - <<'PY'
           import sqlite3
-          with sqlite3.connect("index/addresses.sqlite") as db:
+          with sqlite3.connect("file:index/addresses.sqlite?mode=rwc", uri=True) as db:
               db.execute("ATTACH DATABASE 'file:base/addresses.sqlite?mode=ro' AS previous")
               db.execute("CREATE TABLE points(city TEXT NOT NULL, street TEXT NOT NULL, house TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, PRIMARY KEY(city,street,house,lat,lon))")
               db.execute("INSERT INTO main.points SELECT * FROM previous.points")
