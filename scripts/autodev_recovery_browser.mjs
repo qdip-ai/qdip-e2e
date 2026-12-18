@@ -64,20 +64,34 @@ async function publicSmoke(browser){
      method:'POST',headers:{'Content-Type':'application/json'},
      body:JSON.stringify({requestId:'123e4567-e89b-42d3-a456-426614174000'}),
     });
-    const code=async response=>{
-     try{return (await response.json())?.code||null;}catch{return null;}
+    // Only the response shape is returned to the test: never the body values.
+    const shape=async response=>{
+     try{
+      const body=await response.json();
+      return {status:response.status,ok:response.ok,
+       code:typeof body?.code==='string'?body.code:null,
+       keys:body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body):null};
+     }catch{return {status:response.status,ok:response.ok,code:null,keys:null};}
     };
-    return [{status:status.status,code:await code(status)},
-      {status:pair.status,code:await code(pair)}];
+    return [await shape(status),await shape(pair)];
    });
    // A retired/disabled route is just as inaccessible as a role-denied route.
    // Require exact sanitized denial codes; generic 5xx is not a security PASS.
+   // No session is a denial too: the BFF answers 401 NO_SESSION before it
+   // reaches any role check, so 401 is accepted next to 403/404/405/503.
+   const DENIAL_KEYS=new Set(['code','error','message','requestId']);
+   const denied=r=>!r.ok&&r.keys!==null&&r.keys.every(k=>DENIAL_KEYS.has(k));
+   const [statusReply,pairReply]=unauthorized;
    check(
-    (unauthorized[0].status===403||
-     (unauthorized[0].status===404&&unauthorized[0].code==='NOT_FOUND'))&&
-    (unauthorized[1].status===403||
-     (unauthorized[1].status===405&&unauthorized[1].code==='COMMAND_NOT_SUPPORTED')||
-     (unauthorized[1].status===503&&unauthorized[1].code==='LOCAL_PAIRING_DISABLED')),
+    denied(statusReply)&&
+    ((statusReply.status===401&&statusReply.code==='NO_SESSION')||
+     statusReply.status===403||
+     (statusReply.status===404&&statusReply.code==='NOT_FOUND'))&&
+    denied(pairReply)&&
+    ((pairReply.status===401&&pairReply.code==='NO_SESSION')||
+     pairReply.status===403||
+     (pairReply.status===405&&pairReply.code==='COMMAND_NOT_SUPPORTED')||
+     (pairReply.status===503&&pairReply.code==='LOCAL_PAIRING_DISABLED')),
     'UNAUTHENTICATED_LOCAL_PAIRING_EXPOSED');
    console.log('AUTODEV_LOCAL_PAIR_AUTH_DENIAL_'+tag(name)+'=PASS');
    await screenshot(page,'smoke-'+name);
