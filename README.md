@@ -335,3 +335,50 @@ does **not** test Zitadel again. Missing session or missing eligible claimed
 run is **BLOCKED**, never treated as PASS. Browser HTTP readback does not
 replace the independent Mongo audit/slot verification. No new test users,
 secrets, roles, services or auth fixtures are introduced.
+
+## AutoDev snapshot refresh and issuer waiting reason — isolated integration
+
+Run `scripts/autodev_waiting_integration.py` against the exact Core checkout
+under test and a **disposable local MongoDB replica set**. It runs the real
+Controller HTTP handler, the issuer's real pass and private listener, the real
+Controller→issuer read and the snapshot refresher. GitHub is the only fake
+(base-branch head and one labelled Issue).
+
+```sh
+QDIP_E2E_CORE_ROOT=/path/to/qdip-core \
+QDIP_E2E_LOCAL_MONGO_PORT=27027 \
+python3 scripts/autodev_waiting_integration.py   # needs pymongo, PyJWT[crypto]
+```
+
+It only connects to `127.0.0.1`. Core fixes the database name to
+`autodev_staging`, so the script **refuses to start if that database already
+holds documents** and drops it only after a run that began empty. A Core
+without snapshot refresh, the issuer waiting reason or the dual-stack
+listener (qdip-core#870) exits `BLOCKED` (code 3), never PASS. The last lines
+print `AUTODEV_WAITING_INTEGRATION_CORE_SHA=<sha>` and
+`AUTODEV_WAITING_INTEGRATION=PASS|FAIL`.
+
+Coverage: a stale prepared snapshot is refused at approval; before approval it
+is refreshed to exactly one new snapshot (no reservation, no permit) and the
+owner's approval of it is accepted; after approval a moved base branch is
+never rewritten — the issuer refuses, no grant is issued and the journal
+reports `waitingCode=SNAPSHOT_STALE` for that exact attempt only; after a
+cancel a fresh approval is required; a changed Issue revision is never
+auto-refreshed and a GitHub outage fails closed; hostile issuer views are
+dropped whole; an unreachable issuer leaves the journal 200 within a bounded
+delay.
+
+Authorization negatives on the changed read and write routes: no token, other
+key, wrong audience/issuer, expired, no roles, other org/project, viewer role,
+foreign origin and HS256 key confusion are denied; a non-owner Claude Pro
+launch is `403 CLAUDE_PRO_OWNER_REQUIRED`. The bearer tokens are signed with a
+throw-away key and a local JWKS: this proves app-owned token, claims, role and
+tenant checks only. It is **not** a Zitadel login and not provider or
+production evidence.
+
+Self-check: `QDIP_E2E_MUTATION=no_annotate|refresh_ignores_reservations|
+role_not_checked|trust_any_issuer_view` breaks one control in-process and the
+run must report `FAIL`.
+
+**Scope limit:** no browser, no deployed service, no real GitHub, no issuer →
+broker → AI → verifier → publisher chain. Those stay separate gates.
