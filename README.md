@@ -382,3 +382,32 @@ run must report `FAIL`.
 
 **Scope limit:** no browser, no deployed service, no real GitHub, no issuer →
 broker → AI → verifier → publisher chain. Those stay separate gates.
+
+### AutoDev private services on IPv4 and IPv6 — socket-level check
+
+Railway's private names resolve to IPv4 and IPv6 and clients try IPv6 first. A
+listener bound to `0.0.0.0` drops that attempt (`NO_SOCKET`) before the IPv4
+retry succeeds. `scripts/autodev_private_listener.py` starts the real shared
+listener helper with the real handlers of the permit issuer, broker and
+publisher, and the launcher's real witness listener under Node, on loopback
+and port 0, from the exact Core checkout under test:
+
+```sh
+QDIP_E2E_CORE_ROOT=/path/to/qdip-core python3 scripts/autodev_private_listener.py
+# QDIP_E2E_REQUIRE_IPV6=1 on a host that must have IPv6: no IPv6 loopback is BLOCKED (3)
+```
+
+No Mongo, secret, GitHub or AI call is made; the only fake is the broker's
+readiness flag. It prints `AUTODEV_PRIVATE_LISTENER_CORE_SHA=<sha>` and, per
+service, `..._IPV4`, `..._IPV6` and `..._IPV4_FALLBACK`. It also checks that each
+service's own gates still answer the same behind the new bind (404 for an
+unknown route, 403 for generation without a grant, 400 for an unsigned witness
+request or an invalid repository) and that a busy port is an error that the
+IPv4 fallback never hides.
+
+A host without an IPv6 loopback prints `..._IPV6=NOT_VERIFIED` and the run ends
+`AUTODEV_PRIVATE_LISTENER=PASS_IPV4_ONLY`; only `AUTODEV_PRIVATE_LISTENER=PASS`
+means IPv6 was exercised. **Scope limit:** this proves socket behaviour on one
+host, not Railway's private network. That needs the deployed services and their
+network flows (no `NO_SOCKET` drops on port 8080, IPv6 and IPv4 flows both `ok`),
+and is a separate post-merge gate.
