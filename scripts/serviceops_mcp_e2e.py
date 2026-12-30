@@ -518,6 +518,13 @@ def scenario(core_path, so_path, mcp_path):
                     check("a", False, audience="grant-denied")
                     phase("NOT_PLATFORM_OWNER")
                     before = grants.find_one({"_id": grant})
+                    if admin_page and "/api/v1/mcp/connection" not in (so_path / "serviceops_api/mcp_owner.py").read_text():
+                        # The removed company-page endpoint must not stay as a second way to change access.
+                        old, company = SO_URL + "/api/v1/mcp/connection", {**platform, "X-Organization-ID": "tenant-platform"}
+                        assert http.get(old, headers=company).status_code == 404
+                        for action in ({"action": "link"}, lasting, {"action": "revoke", "client_id": AGENT}):
+                            assert http.post(old, headers=company, json=action).status_code in (404, 405)
+                        print("SERVICEOPS_MCP_OLD_OWNER_ENDPOINT_REMOVED=PASS", flush=True)
                     for outsider in outsiders:
                         assert http.get(connection, headers=outsider).status_code == 403
                         manage(lasting, 403, outsider)
