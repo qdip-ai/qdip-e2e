@@ -64,6 +64,17 @@ def run_core():
                     return httpx.Response(200, json={"active": True, **claims})
             except (jwt.InvalidTokenError, KeyError, TypeError):
                 pass
+        if not subject and token.count(".") == 2:
+            import jwt
+            try:
+                claims = jwt.decode(token, Path(os.environ["E2E_JWT_PUBLIC"]).read_bytes(),
+                    algorithms=["RS256"], audience=MCP_PROJECT, issuer=ISSUER,
+                    options={"require": ["iss", "aud", "sub", "iat", "exp"]})
+                if claims["sub"] == OWNER and claims["client_id"] == CLIENT:
+                    return httpx.Response(200, json={"active": True, "token_type": "Bearer",
+                                                    "scope": "openid", **claims})
+            except (jwt.InvalidTokenError, KeyError, TypeError):
+                pass
         now = int(time.time())
         return httpx.Response(200, json={"active": bool(subject), "sub": subject,
             "iss": ISSUER, "aud": [PROJECT, MCP_PROJECT], "client_id": agent,
@@ -211,7 +222,8 @@ def scenario(core_path, so_path, mcp_path):
             SERVICEOPS_OIDC_AUDIENCE=PROJECT, SERVICEOPS_OIDC_CLIENT_ID=CLIENT,
             SERVICEOPS_QDIP_GATEWAY_URL=CORE_URL, SERVICEOPS_QDIP_CALLER_KEY=key,
             SERVICEOPS_MCP_CHATGPT_CLIENT_ID=AGENT, SERVICEOPS_MCP_CLAUDE_CLIENT_ID=CLAUDE,
-            SERVICEOPS_MCP_CORE_AUDIENCE=PROJECT,
+            SERVICEOPS_MCP_CORE_AUDIENCE=PROJECT, SERVICEOPS_MCP_APPLICATION_ID=APP,
+            SERVICEOPS_BOOTSTRAP_OWNER_SUBJECT=OWNER,
             MCP_RESOURCE_URL=MCP_RESOURCE, MCP_OAUTH_PROFILE="zitadel_project_roles",
             MCP_ZITADEL_PROJECT_ID=MCP_PROJECT, MCP_ZITADEL_ORGANIZATION_ID=EXTERNAL_ORG,
             MCP_ALLOWED_CLIENT_IDS=AGENT+","+CLAUDE, QDIP_GATEWAY_URL=CORE_URL, QDIP_API_KEY=key,
@@ -269,6 +281,9 @@ def scenario(core_path, so_path, mcp_path):
                         due_at=None, key=f"schedule-{n}")
                     core.confirm_order(owner, order.id, order.revision, key=f"confirm-{n}")
             plans.start_trial(core, "tenant-b", "fixture")
+            core.bootstrap("tenant-platform", "owner-platform")
+            link_identity(core, issuer=ISSUER, subject=OWNER,
+                          organization_id="tenant-platform", membership_id="owner-platform")
             if pro_worker:
                 company = "tenant-worker"
                 owner = core.bootstrap(company, "e2e-worker-owner")
@@ -295,9 +310,9 @@ def scenario(core_path, so_path, mcp_path):
 
         print("SO_MCP_PHASE=SQLITE_SEEDED", flush=True)
 
-        def token(subject, admin=False):
+        def token(subject, admin=False, audience=PROJECT):
             now = int(time.time())
-            claims = {"iss": ISSUER, "sub": subject, "aud": PROJECT, "client_id": CLIENT, "iat": now, "exp": now+600}
+            claims = {"iss": ISSUER, "sub": subject, "aud": audience, "client_id": CLIENT, "iat": now, "exp": now+600}
             if admin:
                 claims[f"urn:zitadel:iam:org:project:{PROJECT}:roles"] = {"serviceops_admin": {EXTERNAL_ORG: "fixture"}}
             return jwt.encode(claims, signer, algorithm="RS256")
@@ -456,6 +471,71 @@ def scenario(core_path, so_path, mcp_path):
                 check("a", False, audience="grant-denied")
                 grants.update_one({"_id": grant}, {"$set": {"status": "active"}})
                 status_for("a", "unverified", "verified")
+                # qdip-core #884: a lapsed 30-day grant serves customers only with the
+                # platform owner's recorded consent. Real UI endpoint -> Core -> Mongo.
+                if "customer_access_until_revoked" in (
+                        core_path / "app/api/v1/private_resource_access.py").read_text():
+                    connection = SO_URL + "/api/v1/mcp/connection"
+                    platform = {"Authorization": "Bearer " + token(OWNER, audience=[PROJECT, MCP_PROJECT]),
+                                "X-Organization-ID": "tenant-platform"}
+                    bounded = {"action": "grant", "client_id": AGENT}
+                    lasting = {**bounded, "customer_access_until_revoked": True}
+
+                    def phase(name):
+                        print("SO_MCP_PHASE=CONSENT_" + name, flush=True)
+
+                    def manage(body, status=200, who=platform):
+                        assert http.post(connection, headers=who, json=body).status_code == status
+
+                    def lapse(**extra):
+                        past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                        assert grants.update_one({"_id": grant},
+                            {"$set": {"expires_at": past, **extra}}).matched_count == 1
+
+                    def owner_sees(state):
+                        response = http.get(connection, headers=platform)
+                        assert response.status_code == 200
+                        assert response.json()["grants"]["chatgpt"] == state
+
+                    phase("LEGACY_LAPSED")
+                    lapse()
+                    status_for("a", "blocked", "verified")
+                    check("a", False, audience="grant-denied")
+                    phase("NOT_PLATFORM_OWNER")
+                    before = grants.find_one({"_id": grant})
+                    manage(lasting, 403, headers("a"))
+                    manage(lasting, 403, {**platform, "X-Organization-ID": "tenant-a"})
+                    manage({**bounded, "customer_access_until_revoked": "true"}, 422)
+                    assert grants.find_one({"_id": grant}) == before
+                    phase("BOUNDED")
+                    manage(bounded)
+                    assert grants.find_one({"_id": grant})["customer_access_consented_at"] is None
+                    owner_sees("active")
+                    check("a", True, 1)
+                    lapse()
+                    status_for("a", "blocked", "verified")
+                    check("a", False, audience="grant-denied")
+                    phase("UNTIL_REVOKED")
+                    manage(lasting)
+                    lapse()
+                    owner_sees("inactive")  # direct execution still expires
+                    check("a", True, 1)
+                    status_for("a", "verified", "verified")
+                    check("b", True, 2)
+                    phase("MALFORMED")
+                    lapse(customer_access_consented_at="not-a-date")
+                    status_for("a", "blocked", "verified")
+                    phase("REVOKED")
+                    manage(lasting)
+                    lapse()
+                    manage({"action": "revoke", "client_id": AGENT})
+                    status_for("a", "blocked", "verified")
+                    check("a", False, audience="grant-denied")
+                    manage(lasting)
+                    status_for("a", "unverified", "verified")
+                    print("SERVICEOPS_MCP_CONSENT_E2E=PASS", flush=True)
+                else:
+                    print("SERVICEOPS_MCP_CONSENT_E2E=NOT_APPLICABLE", flush=True)
                 expire("trial_ends_at", "tenant-b")
                 status_for("b", "blocked", "blocked")
                 check("b", False)

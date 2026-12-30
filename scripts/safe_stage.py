@@ -336,7 +336,7 @@ def main() -> int:
         # Only fixed labels from the synthetic independent scenario may leave
         # the private runner. Never print raw logs, exceptions or source.
         source = path.read_text(encoding="utf-8", errors="replace")
-        phases = re.findall(r"^SO_MCP_PHASE=(MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY|PRO_WORKER_TRIAL|PRO_WORKER_EXPIRED_TRIAL|PRO_WORKER_START|PRO_WORKER_BUSINESS|PRO_WORKER_EXPIRED_PRO|PRO_WORKER_OFF|PRO_WORKER_PRO_OFF|PRO_WORKER_PRO|PRO_WORKER_REVOKED)$", source, re.MULTILINE)
+        phases = re.findall(r"^SO_MCP_PHASE=(CONSENT_(?:LEGACY_LAPSED|NOT_PLATFORM_OWNER|BOUNDED|UNTIL_REVOKED|MALFORMED|REVOKED)|MONGO_SEEDED|SQLITE_SEEDED|CORE_READY|SO_READY|WORKER_ADMITTED|READ_ONLY_KERNEL_PREVIEW|SETUP_METADATA_READY|SETUP_PUBLIC_PARAMETERS|ACTIVATION|PAID_PLAN|PROTOCOL_ALLOW|PROTOCOL_DENY|PRO_WORKER_TRIAL|PRO_WORKER_EXPIRED_TRIAL|PRO_WORKER_START|PRO_WORKER_BUSINESS|PRO_WORKER_EXPIRED_PRO|PRO_WORKER_OFF|PRO_WORKER_PRO_OFF|PRO_WORKER_PRO|PRO_WORKER_REVOKED)$", source, re.MULTILINE)
         classes = re.findall(r"^SO_MCP_ERROR_CLASS=(AssertionError|RuntimeError|CalledProcessError|ImportError|ModuleNotFoundError|ValueError|TypeError|KeyError|OperationalError|CoreError|ConnectError|OTHER)$", source, re.MULTILINE)
         print("SO_MCP_LAST_PHASE=" + (phases[-1] if phases else "UNKNOWN"))
         operations = re.findall(r"^SO_MCP_OPERATION=(WORKLOAD_DENIED|WORKLOAD_RETURNED|PREVIEW_DENIED|PREVIEW_RETURNED)$", source, re.MULTILINE)
@@ -363,6 +363,8 @@ def main() -> int:
         else:
             print("SERVICEOPS_MCP_CUSTOMER_E2E=PASS")
             print("SERVICEOPS_MCP_SETUP_E2E=PASS")
+            consent = re.findall(r"^SERVICEOPS_MCP_CONSENT_E2E=(PASS|NOT_APPLICABLE)$", source, re.MULTILINE)
+            print("SERVICEOPS_MCP_CONSENT_E2E=" + (consent[-1] if consent else "NOT_RUN"))
             if os.environ.get("SO_MCP_LIFECYCLE_E2E") == "1":
                 markers = ("SO_MCP_LIFECYCLE_PROTOCOL=PASS", "SO_MCP_LIFECYCLE_PERSISTED=PASS",
                            "SO_MCP_CATALOG_PROTOCOL=PASS", "SO_MCP_CATALOG_PERSISTED=PASS",
