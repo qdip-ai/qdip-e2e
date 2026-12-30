@@ -475,9 +475,16 @@ def scenario(core_path, so_path, mcp_path):
                 # platform owner's recorded consent. Real UI endpoint -> Core -> Mongo.
                 if "customer_access_until_revoked" in (
                         core_path / "app/api/v1/private_resource_access.py").read_text():
-                    connection = SO_URL + "/api/v1/mcp/connection"
-                    platform = {"Authorization": "Bearer " + token(OWNER, audience=[PROJECT, MCP_PROJECT]),
-                                "X-Organization-ID": "tenant-platform"}
+                    # The admin page replaces the company-page endpoint and needs no company.
+                    admin_page = (so_path / "serviceops_api/admin_mcp.py").exists()
+                    audience = [PROJECT, MCP_PROJECT]
+                    connection = SO_URL + ("/api/v1/admin/mcp" if admin_page else "/api/v1/mcp/connection")
+                    platform = {"Authorization": "Bearer " + token(OWNER, admin=admin_page, audience=audience),
+                                **({} if admin_page else {"X-Organization-ID": "tenant-platform"})}
+                    outsiders = [headers("a")] + ([
+                        {"Authorization": "Bearer " + token("9999", admin=True, audience=audience)},
+                        {"Authorization": "Bearer " + token(OWNER, audience=audience)},
+                    ] if admin_page else [{**platform, "X-Organization-ID": "tenant-a"}])
                     bounded = {"action": "grant", "client_id": AGENT}
                     lasting = {**bounded, "customer_access_until_revoked": True}
 
@@ -495,7 +502,15 @@ def scenario(core_path, so_path, mcp_path):
                     def owner_sees(state):
                         response = http.get(connection, headers=platform)
                         assert response.status_code == 200
-                        assert response.json()["grants"]["chatgpt"] == state
+                        seen = response.json()
+                        assert (seen["clients"]["chatgpt"]["direct"] if admin_page
+                                else seen["grants"]["chatgpt"]) == state
+
+                    def companies_get(state):
+                        if admin_page:
+                            response = http.get(connection, headers=platform)
+                            assert response.status_code == 200
+                            assert response.json()["clients"]["chatgpt"]["companies"] == state
 
                     phase("LEGACY_LAPSED")
                     lapse()
@@ -503,8 +518,9 @@ def scenario(core_path, so_path, mcp_path):
                     check("a", False, audience="grant-denied")
                     phase("NOT_PLATFORM_OWNER")
                     before = grants.find_one({"_id": grant})
-                    manage(lasting, 403, headers("a"))
-                    manage(lasting, 403, {**platform, "X-Organization-ID": "tenant-a"})
+                    for outsider in outsiders:
+                        assert http.get(connection, headers=outsider).status_code == 403
+                        manage(lasting, 403, outsider)
                     manage({**bounded, "customer_access_until_revoked": "true"}, 422)
                     assert grants.find_one({"_id": grant}) == before
                     phase("BOUNDED")
@@ -519,6 +535,7 @@ def scenario(core_path, so_path, mcp_path):
                     manage(lasting)
                     lapse()
                     owner_sees("inactive")  # direct execution still expires
+                    companies_get("active")
                     check("a", True, 1)
                     status_for("a", "verified", "verified")
                     check("b", True, 2)
@@ -529,6 +546,7 @@ def scenario(core_path, so_path, mcp_path):
                     manage(lasting)
                     lapse()
                     manage({"action": "revoke", "client_id": AGENT})
+                    companies_get("inactive")
                     status_for("a", "blocked", "verified")
                     check("a", False, audience="grant-denied")
                     manage(lasting)
